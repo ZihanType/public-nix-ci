@@ -55,3 +55,5 @@ GitHub 不支持把已公开的 package 直接改回私有，因此使用独立�
 ## 带认证的 Cloudflare Worker
 
 第三步的部署、令牌权限和真实下载验证见 [WORKER.md](./WORKER.md)。
+
+完整闭包也可通过 [verify-nix-cache-closure.yml](../.github/workflows/verify-nix-cache-closure.yml) 复用已有构建运行的元数据独立验证，无需再次构建。两个平台在独立远端 Runner 上向全新文件缓存下载，使用 zstd 保存验证缓存，避免默认 xz 的重压缩开销。

@@ -350,7 +350,7 @@ jobs:
           for system in aarch64-darwin x86_64-linux; do
             export NIXCACHE_CLOSURE_FILE="$RUNNER_TEMP/closures/nixcache-closure-$system/closure-$system.json"
             root=$(jq -r .root "$NIXCACHE_CLOSURE_FILE")
-            export NIXCACHE_VERIFIED_STORE="file://$RUNNER_TEMP/verified-closure-$system"
+            export NIXCACHE_VERIFIED_STORE="file://$RUNNER_TEMP/verified-closure-$system?compression=zstd&compression-level=1"
             complete=false
             # 新索引有五分钟缓存 TTL；最多等十分钟，失败不得视为完成迁移。
             for _ in {1..20}; do

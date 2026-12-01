@@ -1,0 +1,91 @@
+name: Verify Complete Nix Cache Closures
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: 已完成两个系统构建和索引发布的公共 CI 运行 ID
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: nixcache-closure-verification-${{ inputs.build_run_id }}
+  cancel-in-progress: false
+
+env:
+  NIXCACHE_WORKER_URL: https://nixcache.zihantype-nixcache.workers.dev
+  NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+
+jobs:
+  verify:
+    name: 验证完整闭包 ${{ matrix.system }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [aarch64-darwin, x86_64-linux]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: 核对源运行已经构建和发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+        run: |
+          [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" \
+            --jq '{workflow: .path, title: .display_title, branch: .head_branch}'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID/jobs?per_page=100" \
+            > "$RUNNER_TEMP/source-jobs.json"
+          jq -e '
+            ([.jobs[] | select((.name == "Build Avalon" or .name == "Build work-ubuntu") and .conclusion == "success")] | length) == 2
+            and any(.jobs[].steps[];
+              .name == "统一发布生产索引" and .conclusion == "success")
+          ' "$RUNNER_TEMP/source-jobs.json"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nixcache-closure-${{ matrix.system }}
+          path: closure
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ github.token }}
+      - name: 为完整闭包腾出远端 Runner 空间
+        run: |
+          # 本验证只需 Nix、Node 和 gh；清理的是一次性 Runner 预装的大工具链。
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h "$RUNNER_TEMP"
+      - uses: cachix/install-nix-action@v32
+      - name: 从统一入口下载完整闭包并核对内容与签名
+        env:
+          NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
+          NIXCACHE_SYSTEM: ${{ matrix.system }}
+        run: |
+          export NIXCACHE_NETRC_FILE="$RUNNER_TEMP/verify.netrc"
+          export NIXCACHE_CLOSURE_FILE="$GITHUB_WORKSPACE/closure/closure-$NIXCACHE_SYSTEM.json"
+          # zstd 避免默认 xz 重压缩整个系统；每个平台使用独立的全新文件缓存。
+          export NIXCACHE_VERIFIED_STORE="file://$RUNNER_TEMP/verified-closure?compression=zstd&compression-level=1"
+          node nix-cache/write-netrc.mjs
+          root=$(jq -r .root "$NIXCACHE_CLOSURE_FILE")
+          complete=false
+          for _ in {1..20}; do
+            if nix copy --from "$NIXCACHE_WORKER_URL" --to "$NIXCACHE_VERIFIED_STORE" \
+              --option netrc-file "$NIXCACHE_NETRC_FILE" \
+              --option narinfo-cache-negative-ttl 0 \
+              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$root"; then
+              complete=true
+              break
+            fi
+            sleep 30
+          done
+          test "$complete" = true
+          nix store verify --store "$NIXCACHE_VERIFIED_STORE" --recursive --sigs-needed 1 \
+            --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$root"
+          node nix-cache/verify-closure.mjs
+          printf '%s：完整闭包内容、运行时引用及签名均通过验证。源运行：%s\n' \
+            "$NIXCACHE_SYSTEM" '${{ inputs.build_run_id }}' >> "$GITHUB_STEP_SUMMARY"
