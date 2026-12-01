@@ -64,6 +64,13 @@ jobs:
         run: |
           node nix-cache/prepare-workers.mjs --offline
           npx --yes wrangler@4.170.0 deploy --dry-run --config worker-package/wrangler-aarch64-darwin.json
+      - name: 运行真实 Wasm 入口检查认证
+        run: |
+          printf 'GITHUB_TOKEN="runtime-test"\nNIXCACHE_CLIENT_AUTH="Basic bml4Y2FjaGU6cnVudGltZS10ZXN0"\n' > worker-package/.dev.vars
+          npx --yes wrangler@4.170.0 dev --local --port 8787 --config worker-package/wrangler-aarch64-darwin.json > "$RUNNER_TEMP/worker-runtime.log" 2>&1 &
+          worker_pid=$!
+          trap 'kill "$worker_pid" 2>/dev/null || true; rm -f worker-package/.dev.vars' EXIT
+          node nix-cache/smoke-worker.mjs || { cat "$RUNNER_TEMP/worker-runtime.log"; exit 1; }
       - name: 保存部署产物
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
