@@ -1,0 +1,77 @@
+name: Migrate Nix Cache to Private GHCR
+
+on:
+  workflow_dispatch:
+    inputs:
+      migrate:
+        description: 迁移到私有包，并在验证成功后移除旧公开包
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+# 与日常发布使用同一锁，避免迁移过程中更新旧索引。
+concurrency:
+  group: nixcache-production-index
+  cancel-in-progress: false
+
+env:
+  GITHUB_TOKEN: ${{ github.token }}
+  NIXCACHE_REPO: zihantype/public-nix-ci-private
+  VERSION: 7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
+  NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+
+jobs:
+  migrate-cache:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6，提供内置 zstd 解压
+        with:
+          node-version: '24'
+
+      - name: 检查当前包的可见性
+        run: node nix-cache/migrate-private.mjs --inspect
+
+      - name: 创建私有包并复制缓存数据
+        if: inputs.migrate
+        run: node nix-cache/migrate-private.mjs --migrate
+
+      - name: 安装 Nix
+        if: inputs.migrate
+        uses: cachix/install-nix-action@v32
+
+      - name: 安装固定版本的缓存工具
+        if: inputs.migrate
+        uses: shaogme/nixcache-oci/install@7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
+
+      - name: 验证私有包的下载和签名
+        if: inputs.migrate
+        run: |
+          while IFS=$'\t' read -r system path; do
+            nixcache-proxy --repo "$NIXCACHE_REPO" --system "$system" --upstream '' \
+              > "$RUNNER_TEMP/private-proxy-$system.log" 2>&1 &
+            proxy_pid=$!
+            trap 'kill "$proxy_pid" 2>/dev/null || true' EXIT
+            # 代理最多等待 30 秒，每秒检查一次就绪状态。
+            for _ in {1..30}; do
+              if curl --fail --silent http://127.0.0.1:37515/nix-cache-info > /dev/null; then break; fi
+              sleep 1
+            done
+            store="file://$RUNNER_TEMP/private-verified-$system"
+            nix copy --from http://127.0.0.1:37515 --to "$store" \
+              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$path"
+            nix store verify --store "$store" --sigs-needed 1 \
+              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$path"
+            kill "$proxy_pid"
+            wait "$proxy_pid" || true
+            trap - EXIT
+          done < <(jq -r '.[] | [.system, .path] | @tsv' "$RUNNER_TEMP/private-cache-probes.json")
+
+      - name: 移除旧公开包并检查匿名访问已关闭
+        if: inputs.migrate
+        env:
+          MIGRATION_VERIFIED: 'true'
+        run: node nix-cache/migrate-private.mjs --delete-old

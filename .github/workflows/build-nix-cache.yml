@@ -17,7 +17,7 @@ on:
         default: false
 
 env:
-  NIXCACHE_REPO: zihantype/public-nix-ci
+  NIXCACHE_REPO: zihantype/public-nix-ci-private
   # 工具与 Action 固定到同一提交，使用该提交记录的预编译二进制。
   VERSION: 7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
   # 第一步生成的专用公钥；对应私钥只保存在 NIX_SIGNING_KEY Secret 中。
@@ -125,6 +125,16 @@ jobs:
 
       - name: Build ${{ matrix.target.name }}
         run: nix build "path:.#${{ matrix.target.flake_namespace }}.${{ matrix.target.name }}${{ matrix.target.flake_suffix }}"
+
+      - name: 确认上传目标为私有 GHCR 包
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          visibility=$(gh api users/ZihanType/packages/container/public-nix-ci-private%2Fnix-cache --jq .visibility)
+          if [ "$visibility" != private ]; then
+            echo '::error::GHCR 包不是 private，停止上传。'
+            exit 1
+          fi
 
       - name: 安装固定版本的 OCI 缓存工具
         uses: shaogme/nixcache-oci/install@7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf

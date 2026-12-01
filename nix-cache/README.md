@@ -21,7 +21,8 @@ GHCR 不支持本项目所需的索引条件更新，因此所有写入同一生
 - 构建节点通过仓库 Secret `NIX_SIGNING_KEY` 获取私钥；私钥不进入 Git。
 - 工作流中的 `NIXCACHE_PUBLIC_KEY` 是第一步生成的公钥，只用于核对签名身份与下载验证。
 - 构建节点和发布节点均需要 `packages: write`；发布节点还需要 `actions: read` 以收集回执。
-- `NIXCACHE_REPO` 固定为 `zihantype/public-nix-ci`；上游工具在此命名空间下管理 `nix-cache` package。
+- `NIXCACHE_REPO` 固定为 `zihantype/public-nix-ci-private`；上游工具在此命名空间下管理 `nix-cache` package。它是 GHCR 命名空间，不是新的 GitHub 源码仓库。
+- 上传前必须通过 GitHub API 确认包的可见性为 `private`，否则停止上传。
 - `VERSION` 与两个 Action 的提交 SHA 必须一起更新，以保持工具和 Action 版本一致。
 
 ## 与已有缓存的关系
@@ -29,3 +30,18 @@ GHCR 不支持本项目所需的索引条件更新，因此所有写入同一生
 上游的捕获逻辑会跳过带有外部缓存签名的产物，包括从现有 Cachix 获取的产物。因此这一步不会自动搬迁 Cachix 中的历史数据，而是从本次 CI 新生成的产物开始累积 OCI 缓存。小型验证产物用于检查上传与下载链路，不代表系统完整闭包已迁移。
 
 客户端在后续接入时应继续保留现有替代器与公钥。只有完成单独的历史数据迁移和完整闭包验证后，才适合移除 Cachix。
+
+## 迁移为私有 GHCR 包
+
+GitHub 不支持把已公开的 package 直接改回私有，因此使用独立的私有包 `public-nix-ci-private/nix-cache` 保存当前生产索引中的缓存。原来的 Cachix 配置不受此迁移影响。
+
+入口为 [migrate-nix-cache-private.yml](../.github/workflows/migrate-nix-cache-private.yml)，实现为 [migrate-private.mjs](./migrate-private.mjs)。默认只检查当前包的可见性；显式启用 `migrate` 才执行迁移：
+
+1. 用无敏感内容的空 OCI 清单创建目标包，确认它是私有包并拒绝匿名读取。
+2. 复制当前生产索引、平台清单、分片和引用的 NAR blob。优先使用注册表内的跨包挂载，不支持时仅在 CI 中流式转发。
+3. 从私有包向新的文件缓存下载两个平台的验证产物，检查内容和签名。
+4. 下载验证通过后删除旧公开 package，再检查旧命名空间和私有包均不允许匿名读取。
+
+迁移与日常索引发布使用同一个串行锁。删除前的任何错误都会保留旧公开包，便于排查和重试。历史未被当前索引引用的旧版本不迁移。
+
+私有 GHCR 需要授权读取。后续接入代理时应同时限制代理客户端访问，避免带有读取令牌的公开代理绕过 GHCR 的私有权限。
