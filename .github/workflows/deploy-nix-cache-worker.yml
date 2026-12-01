@@ -120,6 +120,9 @@ jobs:
         with:
           name: nixcache-worker-config
           path: worker-package
+      # Wrangler Action 上传 Secrets 时不继承 command 中的 --config。
+      - name: 为当前平台选择默认配置
+        run: cp worker-package/wrangler-${{ matrix.system }}.json worker-package/wrangler.json
       - name: 部署 Worker 并绑定服务端秘密
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4
         with:
@@ -127,7 +130,7 @@ jobs:
           accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: worker-package
           wranglerVersion: '4.170.0'
-          command: deploy --config wrangler-${{ matrix.system }}.json
+          command: deploy
           secrets: |
             GITHUB_TOKEN
             NIXCACHE_CLIENT_AUTH
