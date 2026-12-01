@@ -1,0 +1,34 @@
+--- a/crates/nixcache-builder/src/nix/filter.rs
++++ b/crates/nixcache-builder/src/nix/filter.rs
+@@ -346,5 +346,31 @@
+         let report = NixArtifactFilter::classify_and_filter(items, &ctx);
+         assert_eq!(report.to_export.len(), 0);
+         assert_eq!(report.ignored_count, 4);
++    }
++}
++
++#[cfg(test)]
++mod migration_tests {
++    use super::*;
++
++    #[test]
++    fn migrate_nonofficial_cache_signatures() {
++        let cached = HashSet::new();
++        let ctx = NixArtifactFilterContext {
++            own_public_key: Some("zihan-oci-1:public"),
++            remote_cached_hashes: &cached,
++            trusted_upstream_prefixes: &["cache.nixos.org-1".to_string()],
++        };
++        let items = ["zihan-type.cachix.org-1", "nix-community.cachix.org-1"]
++            .into_iter()
++            .map(|prefix| NixPathInfoItem {
++                path: "/nix/store/33333333333333333333333333333333-migrated".to_string(),
++                signatures: vec![format!("{prefix}:signature")],
++                ..Default::default()
++            })
++            .collect();
++        let report = NixArtifactFilter::classify_and_filter(items, &ctx);
++        assert_eq!(report.to_export.len(), 2);
++        assert_eq!(report.substituted_count, 0);
+     }
+ }

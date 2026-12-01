@@ -15,6 +15,10 @@ on:
         required: false
         type: boolean
         default: false
+      verify_closures:
+        description: 发布后从统一入口下载并校验两个系统的完整运行时闭包
+        type: boolean
+        default: false
 
 env:
   NIXCACHE_REPO: zihantype/public-nix-ci-private
@@ -29,7 +33,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  build-tools:
+    name: 准备迁移工具 ${{ matrix.target.system }}
+    runs-on: ${{ matrix.target.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - { system: aarch64-darwin, runner: macos-26 }
+          - { system: x86_64-linux, runner: ubuntu-22.04 }
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - uses: actions/checkout@v7
+        with:
+          repository: shaogme/nixcache-oci
+          ref: ${{ env.VERSION }}
+          path: upstream
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        id: tool-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            upstream/target
+          key: nixcache-migration-builder-${{ matrix.target.system }}-${{ env.VERSION }}-${{ hashFiles('nix-cache/builder-*.patch') }}
+      - name: 复现外部签名过滤并修复
+        if: steps.tool-cache.outputs.cache-hit != 'true'
+        working-directory: upstream
+        run: |
+          rustup toolchain install nightly --profile minimal --component clippy,rustfmt
+          git apply ../nix-cache/builder-migration-test.patch
+          if cargo +nightly test -p nixcache-builder migrate_nonofficial_cache_signatures > "$RUNNER_TEMP/filter-before.log" 2>&1; then
+            echo '::error::未修改的上游没有触发迁移回归测试，停止发布工具。'
+            exit 1
+          fi
+          # 必须是目标测试失败，不能把编译或环境失败当作复现。
+          node -e 'const s=require("node:fs").readFileSync(process.env.RUNNER_TEMP+"/filter-before.log","utf8"); if (!s.includes("migration_tests::migrate_nonofficial_cache_signatures ... FAILED")) { process.stdout.write(s); process.exit(1); }'
+          git apply ../nix-cache/builder-migration.patch
+          rustfmt +nightly --check --edition 2024 crates/nixcache-builder/src/nix/filter.rs
+          cargo +nightly test -p nixcache-builder nix::filter
+          cargo +nightly clippy -p nixcache-builder --all-targets
+          cargo +nightly build --release -p nixcache-builder
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nixcache-migration-builder-${{ matrix.target.system }}
+          path: upstream/target/release/nixcache-builder
+          retention-days: 30
+
   build-cache:
+    needs: build-tools
     name: Build ${{ matrix.target.name }}
     runs-on: ${{ matrix.target.runner }}
     permissions:
@@ -71,10 +128,18 @@ jobs:
               nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=
               devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
     env:
-      HAS_CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
       NIXCACHE_SYSTEM: ${{ matrix.target.system }}
 
     steps:
+      - name: 获取当前发布逻辑
+        uses: actions/checkout@v7
+        with:
+          path: public-ci-tools
+      - name: 将发布逻辑移到构建源目录之外
+        run: mv public-ci-tools "$RUNNER_TEMP/public-ci"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -89,10 +154,18 @@ jobs:
         with:
           extra_nix_config: |
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
-            extra-substituters = ${{ matrix.config.extra_substituters }}
-            extra-trusted-public-keys = ${{ matrix.config.extra_trusted_public_keys }}
+            extra-substituters = https://nixcache.zihantype-nixcache.workers.dev ${{ matrix.config.extra_substituters }}
+            extra-trusted-public-keys = ${{ env.NIXCACHE_PUBLIC_KEY }} ${{ matrix.config.extra_trusted_public_keys }}
+            netrc-file = ${{ runner.temp }}/nixcache.netrc
             keep-derivations = false
             keep-outputs = false
+
+      - name: 配置私有缓存读取口令
+        env:
+          NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
+          NIXCACHE_WORKER_URL: https://nixcache.zihantype-nixcache.workers.dev
+          NIXCACHE_NETRC_FILE: ${{ runner.temp }}/nixcache.netrc
+        run: node "$RUNNER_TEMP/public-ci/nix-cache/write-netrc.mjs"
 
       - name: Temporarily update flake.lock for prewarm builds
         if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prewarm) }}
@@ -111,20 +184,18 @@ jobs:
           purge-prefixes: ${{ github.workflow }}-${{ matrix.target.name }}-
           purge-created: 0
 
-      - name: Warn when Cachix token is missing
-        if: ${{ env.HAS_CACHIX_AUTH_TOKEN != 'true' }}
-        run: echo "::warning::CACHIX_AUTH_TOKEN is not set, skipping Cachix configuration"
-
-      - name: Configure Cachix
-        if: ${{ env.HAS_CACHIX_AUTH_TOKEN == 'true' }}
-        uses: cachix/cachix-action@v17
-        with:
-          name: zihan-type
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-          useDaemon: false
-
       - name: Build ${{ matrix.target.name }}
         run: nix build "path:.#${{ matrix.target.flake_namespace }}.${{ matrix.target.name }}${{ matrix.target.flake_suffix }}"
+
+      - name: 保存完整系统闭包元数据
+        env:
+          NIXCACHE_CLOSURE_FILE: ${{ runner.temp }}/closure-${{ matrix.target.system }}.json
+        run: node "$RUNNER_TEMP/public-ci/nix-cache/save-closure.mjs"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nixcache-closure-${{ matrix.target.system }}
+          path: ${{ runner.temp }}/closure-${{ matrix.target.system }}.json
+          retention-days: 7
 
       - name: 确认上传目标为私有 GHCR 包
         env:
@@ -138,6 +209,15 @@ jobs:
 
       - name: 安装固定版本的 OCI 缓存工具
         uses: shaogme/nixcache-oci/install@7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nixcache-migration-builder-${{ matrix.target.system }}
+          path: ${{ runner.temp }}/migration-builder
+      - name: 使用能迁移外部缓存签名的发布工具
+        run: |
+          chmod +x "$RUNNER_TEMP/migration-builder/nixcache-builder"
+          printf '%s\n' "$RUNNER_TEMP/migration-builder" >> "$GITHUB_PATH"
 
       # 每次运行生成一个独立的小产物，验证真实上传，避免只命中 Cachix 时空发布。
       - name: 创建当前平台的缓存验证产物
@@ -186,6 +266,7 @@ jobs:
             ' "$RUNNER_TEMP/receipt-$NIXCACHE_SYSTEM.json"
 
   publish-index:
+    timeout-minutes: 90
     name: 发布并验证 OCI 缓存索引
     needs: build-cache
     runs-on: ubuntu-latest
@@ -201,6 +282,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
       - name: 安装 Nix
         uses: cachix/install-nix-action@v32
 
@@ -250,6 +335,40 @@ jobs:
             wait "$proxy_pid" || true
             trap - EXIT
             printf '%s：已从 GHCR 下载验证产物并验证签名。\n' "$system" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: 完整验证两个系统闭包
+        if: vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures)
+        env:
+          NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
+          NIXCACHE_WORKER_URL: https://nixcache.zihantype-nixcache.workers.dev
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'nixcache-closure-*' --dir "$RUNNER_TEMP/closures"
+          export NIXCACHE_NETRC_FILE="$RUNNER_TEMP/verify.netrc"
+          node nix-cache/write-netrc.mjs
+          for system in aarch64-darwin x86_64-linux; do
+            export NIXCACHE_CLOSURE_FILE="$RUNNER_TEMP/closures/nixcache-closure-$system/closure-$system.json"
+            root=$(jq -r .root "$NIXCACHE_CLOSURE_FILE")
+            export NIXCACHE_VERIFIED_STORE="file://$RUNNER_TEMP/verified-closure-$system"
+            complete=false
+            # 新索引有五分钟缓存 TTL；最多等十分钟，失败不得视为完成迁移。
+            for _ in {1..20}; do
+              if nix copy --from "$NIXCACHE_WORKER_URL" --to "$NIXCACHE_VERIFIED_STORE" \
+                --option netrc-file "$NIXCACHE_NETRC_FILE" \
+                --option narinfo-cache-negative-ttl 0 \
+                --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$root"; then
+                complete=true
+                break
+              fi
+              sleep 30
+            done
+            test "$complete" = true
+            nix store verify --store "$NIXCACHE_VERIFIED_STORE" --recursive --sigs-needed 1 \
+              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$root"
+            node nix-cache/verify-closure.mjs
+            printf '%s：已从统一入口下载完整系统闭包，内容、引用和签名均通过验证。\n' "$system" >> "$GITHUB_STEP_SUMMARY"
+            rm -rf "$RUNNER_TEMP/verified-closure-$system"
           done
 
   # test-work-ubuntu:

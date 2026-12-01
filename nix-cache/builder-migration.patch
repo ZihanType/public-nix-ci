@@ -1,0 +1,14 @@
+--- a/crates/nixcache-builder/src/nix/filter.rs
++++ b/crates/nixcache-builder/src/nix/filter.rs
+@@ -191,9 +191,8 @@
+             }
+
+             // 3. 上游外部签名过滤检查 (Upstream Substituter Filtering)
+-            if item.has_upstream_signature(ctx.trusted_upstream_prefixes)
+-                || item.has_external_signature(ctx.own_public_key)
+-            {
++            // 迁移时仅跳过官方上游，其他缓存的运行时依赖也必须签名并导出。
++            if item.has_upstream_signature(ctx.trusted_upstream_prefixes) {
+                 report.substituted_count += 1;
+                 report.decisions.insert(
+                     path_str,
