@@ -1,0 +1,54 @@
+--- a/crates/nixcache-worker/src/store.rs
++++ b/crates/nixcache-worker/src/store.rs
+@@ -118,13 +118,18 @@
+     fn validate_shard(
+         &self,
+         shard: &ShardDataPayload,
+-        shard_id: u16,
++        descriptor: &ShardDescriptor,
+     ) -> Result<(), WorkerStoreError> {
+         shard.validate_for(
+-            shard_id,
++            descriptor.shard_id,
+             &self.config.target_system,
+             self.oci_client.limits(),
+         )?;
++        // KV 内容必须与 GHCR 描述符一致，旧的空 Map 缓存不能作为有效命中。
++        if shard.len() != descriptor.entry_count {
++            return Err(WorkerStoreError::Core("KV 分片条目数量不匹配".to_string()));
++        }
++        shard.validate_merkle_hash(&descriptor.merkle_hash)?;
+         Ok(())
+     }
+ 
+@@ -303,7 +308,7 @@
+                 .await
+         {
+             let payload = wrapper.data;
+-            if self.validate_shard(&payload, shard_id).is_ok() {
++            if self.validate_shard(&payload, shard_desc).is_ok() {
+                 let nar_lookup = build_nar_lookup_map(&payload.entries);
+ 
+                 let _ = WorkerState::global().mem_shard_cache.upsert_sync(
+@@ -336,8 +341,11 @@
+                         last_refresh: now,
+                         manifest_digest: blob_digest.to_string(),
+                     };
++                    // SDK 的 JS Map 经 JSON.stringify 会丢失条目，先用 Rust JSON 编码。
++                    let json = serde_json::to_string(&wrapper)
++                        .map_err(|error| WorkerStoreError::Core(error.to_string()))?;
+                     let _ = kv
+-                        .put(&kv_key, &wrapper)
++                        .put(&kv_key, json)
+                         .map_err(|e| WorkerStoreError::KvPutFailed {
+                             key: kv_key.clone(),
+                             message: e.to_string(),
+@@ -367,7 +375,7 @@
+                         .await
+                 {
+                     let payload = wrapper.data;
+-                    if self.validate_shard(&payload, shard_id).is_ok() {
++                    if self.validate_shard(&payload, shard_desc).is_ok() {
+                         let nar_lookup = build_nar_lookup_map(&payload.entries);
+                         return Ok((payload, nar_lookup));
+                     }

@@ -31,3 +31,9 @@ Cloudflare 令牌限定到当前账户，权限为 Workers Scripts Edit、Worker
 部署后，CI 读取生产索引中两个平台的验证产物，确认匿名和错误口令请求返回 401，再使用认证后的 narinfo 检查 NAR 地址没有绕过 Worker。最后通过 Nix 将真实 NAR 下载到新的文件缓存，使用专用公钥验证签名。Worker 禁用其他缓存回退，这能证明数据确实来自私有 GHCR。
 
 这一步仅验证读取链路。完整系统闭包补齐、客户端接入与 Cachix 清空仍需后续迁移验证，不能仅凭小型验证产物下载成功就删除旧缓存。
+
+## 上游 KV 序列化修复
+
+固定版本的 Worker SDK 会把 Rust HashMap 转成 JavaScript Map，再交给 JSON.stringify，导致分片的 entries 被写成空对象。首次从 GHCR 读取能成功，另一实例从 KV 读取却返回 404。部署时应用 [worker-kv-json.patch](./worker-kv-json.patch)：先通过 serde_json 生成 JSON 字符串，再写入 KV；读取缓存分片时同时核对条目数量和 Merkle 散列。旧的空分片会失效并重新从 GHCR 读取，不删除 GHCR 数据。
+
+上线验证会读取真实 KV 中的分片，确认验证产物与条目数量均保留，再由 Nix 下载到新的文件缓存并检查签名。验证步骤临时使用 Cloudflare 令牌读取 KV；该令牌不绑定到 Worker。
