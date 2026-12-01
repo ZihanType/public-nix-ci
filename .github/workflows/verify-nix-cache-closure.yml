@@ -24,6 +24,8 @@ jobs:
   verify:
     name: 验证完整闭包 ${{ matrix.system }}
     runs-on: ubuntu-latest
+    env:
+      SOURCE_BUILD_RUN: ${{ inputs.build_run_id }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -88,4 +90,4 @@ jobs:
             --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$root"
           node nix-cache/verify-closure.mjs
           printf '%s：完整闭包内容、运行时引用及签名均通过验证。源运行：%s\n' \
-            "$NIXCACHE_SYSTEM" '${{ inputs.build_run_id }}' >> "$GITHUB_STEP_SUMMARY"
+            "$NIXCACHE_SYSTEM" "$SOURCE_BUILD_RUN" >> "$GITHUB_STEP_SUMMARY"
