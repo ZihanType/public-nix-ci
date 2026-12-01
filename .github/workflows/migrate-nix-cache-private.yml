@@ -36,6 +36,9 @@ jobs:
         with:
           node-version: '24'
 
+      - name: 检查迁移协议与命名空间回归
+        run: node --test nix-cache/tests/migrate-private.test.mjs
+
       - name: 检查当前包的可见性
         run: node nix-cache/migrate-private.mjs --inspect
 

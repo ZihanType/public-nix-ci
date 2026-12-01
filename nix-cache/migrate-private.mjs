@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
-import { zstdDecompressSync } from 'node:zlib';
+import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
 const owner = 'ZihanType';
 const sourceRepo = 'zihantype/public-nix-ci/nix-cache';
@@ -144,21 +144,24 @@ if (mode === '--initialize-private') {
 }
 
 const manifests = new Map();
+const convertedManifests = new Map();
 const blobs = new Set();
+const rewrittenBlobs = new Map();
 const probes = [];
 let entries = 0;
 async function collectManifest(reference, system) {
   const response = await registry(sourceRepo, 'manifests/' + reference);
   if (!response.ok) throw new Error('读取源清单失败：' + response.status);
   const bytes = Buffer.from(await response.arrayBuffer());
-  const digest = digestOf(bytes);
-  if (manifests.has(digest)) return digest;
+  const sourceDigest = digestOf(bytes);
+  if (convertedManifests.has(sourceDigest)) return convertedManifests.get(sourceDigest);
   const manifest = JSON.parse(bytes.toString());
   if (manifest.manifests) {
     for (const child of manifest.manifests) {
       const platform = child.platform;
       const arch = platform.architecture === 'arm64' ? 'aarch64' : platform.architecture === 'amd64' ? 'x86_64' : platform.architecture;
-      await collectManifest(child.digest, `${arch}-${platform.os}`);
+      child.digest = await collectManifest(child.digest, `${arch}-${platform.os}`);
+      child.size = manifests.get(child.digest).bytes.length;
     }
   } else {
     for (const descriptor of [manifest.config, ...manifest.layers]) if (descriptor) blobs.add(descriptor.digest);
@@ -172,9 +175,18 @@ async function collectManifest(reference, system) {
         if (entry.narinfo_meta.store_path.endsWith('-nixcache-probe') && !probes.some(probe => probe.system === system)) probes.push({ system, path: entry.narinfo_meta.store_path });
       }
     }
+    // 上游严格校验根索引的 repo。Merkle 根仅由分片计算，NAR 与签名不变。
+    root.repo = targetRepo.replace(/\/nix-cache$/, '');
+    const rewritten = zstdCompressSync(Buffer.from(JSON.stringify(root)));
+    const digest = digestOf(rewritten);
+    rewrittenBlobs.set(digest, rewritten);
+    manifest.layers[0] = { ...manifest.layers[0], digest, size: rewritten.length };
   }
+  const rewrittenBytes = Buffer.from(JSON.stringify(manifest));
+  const digest = digestOf(rewrittenBytes);
   // 子清单先进入 Map，确保复制顺序先依赖后顶层索引。
-  manifests.set(digest, { bytes, mediaType: manifest.mediaType });
+  manifests.set(digest, { bytes: rewrittenBytes, mediaType: manifest.mediaType });
+  convertedManifests.set(sourceDigest, digest);
   return digest;
 }
 const topDigest = await collectManifest('cache-index');
@@ -193,6 +205,10 @@ for (const digest of blobs) {
   location.searchParams.set('digest', digest);
   const uploaded = await fetch(location, { method: 'PUT', body: source.body, duplex: 'half', headers: { Authorization: 'Bearer ' + registryToken, 'Content-Type': 'application/octet-stream' } });
   if (!uploaded.ok) throw new Error('转发缓存 blob 失败：' + uploaded.status);
+}
+for (const [digest, bytes] of rewrittenBlobs) {
+  const uploaded = await uploadBytes(bytes);
+  if (uploaded.digest !== digest) throw new Error('根索引重写后的摘要不一致。');
 }
 for (const [digest, manifest] of manifests) await putManifest(digest, manifest.bytes, manifest.mediaType);
 const top = manifests.get(topDigest);
