@@ -16,6 +16,13 @@ on:
         type: boolean
         default: false
 
+env:
+  NIXCACHE_REPO: zihantype/public-nix-ci
+  # 工具与 Action 固定到同一提交，使用该提交记录的预编译二进制。
+  VERSION: 7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
+  # 第一步生成的专用公钥；对应私钥只保存在 NIX_SIGNING_KEY Secret 中。
+  NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.client_payload.source_run_id || github.ref }}
@@ -28,12 +35,14 @@ jobs:
     permissions:
       actions: write
       contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
         target:
           - name: Avalon
             runner: macos-26
+            system: aarch64-darwin
             flake_namespace: darwinConfigurations
             flake_suffix: .system
           # - name: nixos-world
@@ -43,6 +52,7 @@ jobs:
           - &work_ubuntu
             name: work-ubuntu
             runner: ubuntu-22.04
+            system: x86_64-linux
             flake_namespace: systemConfigs
             flake_suffix: ""
         config:
@@ -62,6 +72,7 @@ jobs:
               devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
     env:
       HAS_CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
+      NIXCACHE_SYSTEM: ${{ matrix.target.system }}
 
     steps:
       - name: Checkout repository
@@ -114,6 +125,122 @@ jobs:
 
       - name: Build ${{ matrix.target.name }}
         run: nix build "path:.#${{ matrix.target.flake_namespace }}.${{ matrix.target.name }}${{ matrix.target.flake_suffix }}"
+
+      - name: 安装固定版本的 OCI 缓存工具
+        uses: shaogme/nixcache-oci/install@7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
+
+      # 每次运行生成一个独立的小产物，验证真实上传，避免只命中 Cachix 时空发布。
+      - name: 创建当前平台的缓存验证产物
+        env:
+          NIXCACHE_PROBE_EXPR: |
+            let
+              flake = builtins.getFlake ("path:" + builtins.getEnv "GITHUB_WORKSPACE");
+              pkgs = import flake.inputs.nixpkgs { system = builtins.getEnv "NIXCACHE_SYSTEM"; };
+            in
+            pkgs.runCommand "nixcache-probe" {
+              buildRun = builtins.getEnv "GITHUB_RUN_ID" + "." + builtins.getEnv "GITHUB_RUN_ATTEMPT";
+              targetSystem = builtins.getEnv "NIXCACHE_SYSTEM";
+            } ''
+              printf '%s %s\n' "$targetSystem" "$buildRun" > "$out"
+            ''
+        run: |
+          nix build --impure --expr "$NIXCACHE_PROBE_EXPR" --out-link ./result-nixcache-probe
+          printf 'NIXCACHE_PROBE_PATH=%s\n' "$(readlink ./result-nixcache-probe)" >> "$GITHUB_ENV"
+
+      - name: 上传产物运行时闭包并生成回执
+        uses: shaogme/nixcache-oci/capture@7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
+        with:
+          repo: ${{ env.NIXCACHE_REPO }}
+          system: ${{ matrix.target.system }}
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          out-link: ./result*
+          capture-mode: runtime-closure
+          # 不使用快照差集过滤，确保已恢复到 store 的目标闭包也接受检查。
+          snapshot-path: ${{ runner.temp }}/nixcache-empty-snapshot
+          output-receipt: ${{ runner.temp }}/receipt-${{ matrix.target.system }}.json
+
+      - name: 检查上传完整性和签名
+        run: |
+          jq -e \
+            --arg system "$NIXCACHE_SYSTEM" \
+            --arg repo "$NIXCACHE_REPO" \
+            --arg key "$NIXCACHE_PUBLIC_KEY" \
+            --arg probe "$NIXCACHE_PROBE_PATH" '
+              .system == $system and .repo == $repo and .public_key == $key
+              and .stats.built_paths == .stats.uploaded_blobs
+              and (.new_entries | length) == .stats.uploaded_blobs
+              and (.active_gc_roots | length) > 0
+              and any(.new_entries[]; .narinfo_meta.store_path == $probe)
+              and all(.new_entries[];
+                any(.narinfo_meta.signatures[]; startswith(($key | split(":")[0]) + ":")))
+            ' "$RUNNER_TEMP/receipt-$NIXCACHE_SYSTEM.json"
+
+  publish-index:
+    name: 发布并验证 OCI 缓存索引
+    needs: build-cache
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    # 同一生产索引只有一个发布者，跨工作流运行串行执行。
+    concurrency:
+      group: nixcache-production-index
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: 安装 Nix
+        uses: cachix/install-nix-action@v32
+
+      - name: 安装固定版本的 OCI 缓存工具
+        uses: shaogme/nixcache-oci/install@7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
+
+      - name: 收集两个平台的回执
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'nixcache-receipt-*' --dir "$RUNNER_TEMP/receipts"
+          for system in aarch64-darwin x86_64-linux; do
+            receipt="$RUNNER_TEMP/receipts/nixcache-receipt-$system/receipt-$system.json"
+            jq -e --arg system "$system" --arg key "$NIXCACHE_PUBLIC_KEY" \
+              '.system == $system and .public_key == $key and (.new_entries | length) > 0' \
+              "$receipt"
+          done
+
+      - name: 统一发布生产索引
+        run: |
+          nixcache-builder promote --repo "$NIXCACHE_REPO" \
+            --receipts-dir "$RUNNER_TEMP/receipts" --target-tag cache-index
+
+      - name: 验证两个平台的远端下载及签名
+        run: |
+          for system in aarch64-darwin x86_64-linux; do
+            receipt="$RUNNER_TEMP/receipts/nixcache-receipt-$system/receipt-$system.json"
+            probe=$(jq -r '.new_entries[].narinfo_meta.store_path | select(endswith("-nixcache-probe"))' "$receipt")
+            test -n "$probe"
+            # 关闭上游回退，并使用新的文件缓存，确保读到的是刚发布的 GHCR 产物。
+            nixcache-proxy --repo "$NIXCACHE_REPO" --system "$system" --upstream '' \
+              > "$RUNNER_TEMP/proxy-$system.log" 2>&1 &
+            proxy_pid=$!
+            trap 'kill "$proxy_pid" 2>/dev/null || true' EXIT
+            # 代理最多等待 30 秒，每秒检查一次就绪状态。
+            for _ in {1..30}; do
+              if curl --fail --silent http://127.0.0.1:37515/nix-cache-info > /dev/null; then
+                break
+              fi
+              sleep 1
+            done
+            store="file://$RUNNER_TEMP/verified-$system"
+            nix copy --from http://127.0.0.1:37515 --to "$store" \
+              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$probe"
+            nix store verify --store "$store" --sigs-needed 1 \
+              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$probe"
+            kill "$proxy_pid"
+            wait "$proxy_pid" || true
+            trap - EXIT
+            printf '%s：已从 GHCR 下载验证产物并验证签名。\n' "$system" >> "$GITHUB_STEP_SUMMARY"
+          done
 
   # test-work-ubuntu:
   #   name: Test ${{ matrix.target.name }} as work user
