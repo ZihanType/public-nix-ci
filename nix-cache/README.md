@@ -37,11 +37,13 @@ GitHub 不支持把已公开的 package 直接改回私有，因此使用独立�
 
 入口为 [migrate-nix-cache-private.yml](../.github/workflows/migrate-nix-cache-private.yml)，实现为 [migrate-private.mjs](./migrate-private.mjs)。默认只检查当前包的可见性；显式启用 `migrate` 才执行迁移：
 
-1. 用无敏感内容的空 OCI 清单创建目标包，确认它是私有包并拒绝匿名读取。
+1. 先通过个人 `gh` 登录授权 `write:packages`，在本机执行 `node nix-cache/migrate-private.mjs --initialize-private`。它仅上传无敏感内容的空 OCI 清单，确认目标包是私有包并拒绝匿名读取；令牌仅保存在进程内存中。
 2. 复制当前生产索引、平台清单、分片和引用的 NAR blob。优先使用注册表内的跨包挂载，不支持时仅在 CI 中流式转发。
 3. 从私有包向新的文件缓存下载两个平台的验证产物，检查内容和签名。
 4. 下载验证通过后删除旧公开 package，再检查旧命名空间和私有包均不允许匿名读取。
 
 迁移与日常索引发布使用同一个串行锁。删除前的任何错误都会保留旧公开包，便于排查和重试。历史未被当前索引引用的旧版本不迁移。
+
+本次实际确认：公共仓库的 `GITHUB_TOKEN` 创建新包时继承了公开可见性，因此公共 CI 只允许向预先初始化的私有包复制数据。`reset_empty_target` 只用于清理初始化失败的空公开包，并在删除前检查唯一标签及空配置摘要；含缓存数据时拒绝删除。
 
 私有 GHCR 需要授权读取。后续接入代理时应同时限制代理客户端访问，避免带有读取令牌的公开代理绕过 GHCR 的私有权限。

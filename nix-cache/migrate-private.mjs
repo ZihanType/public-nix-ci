@@ -1,5 +1,6 @@
 // 为公开包不能改回私有的 GHCR 限制迁移缓存；只在远端 CI 执行。
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { zstdDecompressSync } from 'node:zlib';
 
@@ -8,10 +9,14 @@ const sourceRepo = 'zihantype/public-nix-ci/nix-cache';
 const targetRepo = 'zihantype/public-nix-ci-private/nix-cache';
 const sourcePackage = 'public-nix-ci/nix-cache';
 const targetPackage = 'public-nix-ci-private/nix-cache';
-const token = process.env.GITHUB_TOKEN;
 const mode = process.argv[2] ?? '--inspect';
+// 初始化使用本人已授权的 gh OAuth 令牌，避免公共 CI 创建出公开包。
+// 令牌仅保存在内存中，不打印、不写入文件。
+const token = mode === '--initialize-private'
+  ? execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  : process.env.GITHUB_TOKEN;
 if (!token) throw new Error('需要当前 CI 的 GITHUB_TOKEN。');
-if (!['--inspect', '--migrate', '--delete-old'].includes(mode)) throw new Error('未知操作。');
+if (!['--inspect', '--migrate', '--delete-old', '--initialize-private', '--reset-empty-target'].includes(mode)) throw new Error('未知操作。');
 const manifestTypes = 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json';
 const digestOf = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -29,7 +34,7 @@ const packagePath = name => `/users/${owner}/packages/container/${encodeURICompo
 
 const registryAuth = await fetch('https://ghcr.io/token?' + new URLSearchParams([
   ['service', 'ghcr.io'], ['scope', `repository:${sourceRepo}:pull`], ['scope', `repository:${targetRepo}:pull,push`],
-]), { headers: { Authorization: 'Basic ' + Buffer.from('token:' + token).toString('base64') } });
+]), { headers: { Authorization: 'Basic ' + Buffer.from(owner + ':' + token).toString('base64') } });
 if (!registryAuth.ok) throw new Error('GHCR 授权失败：' + registryAuth.status);
 const registryToken = (await registryAuth.json()).token;
 if (!registryToken) throw new Error('GHCR 未返回访问令牌。');
@@ -62,7 +67,7 @@ async function putManifest(reference, bytes, mediaType) {
 }
 async function assertPrivate() {
   const metadata = await github(packagePath(targetPackage));
-  if (metadata?.visibility !== 'private') throw new Error('目标包未确认是 private，拒绝复制缓存数据。');
+  if (metadata?.visibility !== 'private') throw new Error(`目标包未确认是 private，拒绝复制缓存数据。当前状态：${metadata?.visibility ?? '不存在'}`);
   return metadata;
 }
 async function anonymousDenied(repo) {
@@ -74,6 +79,25 @@ async function anonymousDenied(repo) {
   if (response.ok) return false;
   if ([401, 403, 404].includes(response.status)) return true;
   throw new Error('匿名索引检查遇到网络错误：' + response.status);
+}
+
+if (mode === '--reset-empty-target') {
+  const target = await github(packagePath(targetPackage));
+  if (!target || target.visibility === 'private') {
+    console.log('目标包不存在或已为私有，无需清理空包。');
+    process.exit(0);
+  }
+  const tagsResponse = await registry(targetRepo, 'tags/list');
+  if (!tagsResponse.ok) throw new Error('读取目标包标签失败。');
+  const tags = (await tagsResponse.json()).tags;
+  if (tags?.length !== 1 || tags[0] !== 'privacy-bootstrap') throw new Error('目标包含有非初始化标签，拒绝删除。');
+  const manifestResponse = await registry(targetRepo, 'manifests/privacy-bootstrap');
+  if (!manifestResponse.ok) throw new Error('读取空包清单失败。');
+  const manifest = await manifestResponse.json();
+  if (manifest.layers?.length !== 0 || manifest.config?.digest !== digestOf(Buffer.from('{}'))) throw new Error('目标包不是本次创建的空包，拒绝删除。');
+  await github(packagePath(targetPackage), 'DELETE');
+  console.log('本次创建的空公开目标包已清理；源缓存未改动。');
+  process.exit(0);
 }
 
 if (mode === '--delete-old') {
@@ -100,6 +124,7 @@ if (!sourceMetadata) throw new Error('源缓存包不存在。');
 if (mode === '--inspect') process.exit(0);
 
 if (!targetMetadata) {
+  if (mode !== '--initialize-private') throw new Error('请先使用已授权的个人 gh 登录初始化私有空包，公共 CI 不创建新包。');
   // 先用无敏感内容的空 OCI 清单创建包，确认私有后才复制 NAR 和索引。
   const config = await uploadBytes(Buffer.from('{}'));
   const mediaType = 'application/vnd.oci.image.manifest.v1+json';
@@ -113,6 +138,10 @@ if (!targetMetadata) {
 }
 await assertPrivate();
 if (!(await anonymousDenied(targetRepo))) throw new Error('私有包允许匿名读取，停止迁移。');
+if (mode === '--initialize-private') {
+  console.log('私有空包已初始化，并确认拒绝匿名读取；可以继续远端迁移。');
+  process.exit(0);
+}
 
 const manifests = new Map();
 const blobs = new Set();

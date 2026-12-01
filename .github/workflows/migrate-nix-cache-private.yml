@@ -7,6 +7,10 @@ on:
         description: 迁移到私有包，并在验证成功后移除旧公开包
         type: boolean
         default: false
+      reset_empty_target:
+        description: 仅清理本次初始化失败留下的空公开目标包
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -34,6 +38,10 @@ jobs:
 
       - name: 检查当前包的可见性
         run: node nix-cache/migrate-private.mjs --inspect
+
+      - name: 清理初始化失败的空公开目标包
+        if: inputs.reset_empty_target
+        run: node nix-cache/migrate-private.mjs --reset-empty-target
 
       - name: 创建私有包并复制缓存数据
         if: inputs.migrate
