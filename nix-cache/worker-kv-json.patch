@@ -20,7 +20,7 @@
 +        shard.validate_merkle_hash(&descriptor.merkle_hash)?;
          Ok(())
      }
- 
+
 @@ -303,7 +308,7 @@
                  .await
          {
@@ -28,7 +28,7 @@
 -            if self.validate_shard(&payload, shard_id).is_ok() {
 +            if self.validate_shard(&payload, shard_desc).is_ok() {
                  let nar_lookup = build_nar_lookup_map(&payload.entries);
- 
+
                  let _ = WorkerState::global().mem_shard_cache.upsert_sync(
 @@ -336,8 +341,11 @@
                          last_refresh: now,
