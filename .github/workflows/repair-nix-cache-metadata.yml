@@ -63,6 +63,8 @@ jobs:
           writeFileSync(process.argv[3], JSON.stringify(fixed) + '\n');
           NODE
           done
+      - name: 安装远端发布工具所需的 Nix
+        uses: cachix/install-nix-action@v32
       - name: 安装固定版本的发布工具
         uses: shaogme/nixcache-oci/install@7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
       - name: 发布经过签名验证的大小修正

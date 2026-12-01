@@ -62,6 +62,7 @@ jobs:
             ~/.cargo/git
             upstream/target
           key: nixcache-migration-builder-${{ matrix.target.system }}-${{ env.VERSION }}-${{ hashFiles('nix-cache/builder-*.patch') }}
+          restore-keys: nixcache-migration-builder-${{ matrix.target.system }}-${{ env.VERSION }}-
       - name: 复现外部签名过滤并修复
         if: steps.tool-cache.outputs.cache-hit != 'true'
         working-directory: upstream
