@@ -15,6 +15,11 @@ on:
         required: false
         type: boolean
         default: false
+      darwin_runner:
+        description: macOS ARM 构建节点，默认 26；容量不足时可手动选择 15
+        type: choice
+        default: macos-26
+        options: [macos-26, macos-15]
       verify_closures:
         description: 发布后从统一入口下载并校验两个系统的完整运行时闭包
         type: boolean
@@ -40,7 +45,8 @@ jobs:
       fail-fast: false
       matrix:
         target:
-          - { system: aarch64-darwin, runner: macos-26 }
+          - system: aarch64-darwin
+            runner: ${{ inputs.darwin_runner || 'macos-26' }}
           - { system: x86_64-linux, runner: ubuntu-22.04 }
     permissions:
       contents: read
@@ -99,7 +105,7 @@ jobs:
       matrix:
         target:
           - name: Avalon
-            runner: macos-26
+            runner: ${{ inputs.darwin_runner || 'macos-26' }}
             system: aarch64-darwin
             flake_namespace: darwinConfigurations
             flake_suffix: .system

@@ -61,3 +61,5 @@ GitHub 不支持把已公开的 package 直接改回私有，因此使用独立�
 发布前额外核对回执中的 NAR 散列、未压缩大小、引用与真实 Ed25519 签名。上游导出器会把大于原始大小的压缩大小错误写入 `NarSize`，迁移补丁同时修复此问题；已发布条目可通过 `repair-nix-cache-metadata.yml` 对照原始构建元数据仅更正大小，NAR blob 和签名不变。
 
 日常构建已删除 `nix-community/cache-nix-action`，只保留 Worker 最终产物与 Rust 编译工具的 Actions Cache。完整闭包验证通过后，旧 Cachix 内容由用户在网页后台手动清空。
+
+macOS ARM 托管 Runner 可能因容量不足而排队失败。手动运行可将 `darwin_runner` 设为同架构的 `macos-15`；默认仍为 `macos-26`，目标平台始终为 `aarch64-darwin`。
