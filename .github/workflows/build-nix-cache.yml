@@ -117,13 +117,11 @@ jobs:
           - &nix_config
             # A file-local constant shared by every job that installs Nix.
             extra_substituters: >-
-              https://zihan-type.cachix.org
               https://cache.soopy.moe
               https://cache.numtide.com
               https://nix-community.cachix.org
               https://devenv.cachix.org
             extra_trusted_public_keys: >-
-              zihan-type.cachix.org-1:Et3+mUASnAGou+mo4Ei1jdQDUWI/UnlF1k3xvxnJzIo=
               cache.soopy.moe-1:0RZVsQeR+GOh0VQI9rvnHz55nVXkFardDqfm4+afjPo=
               niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
               nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=
@@ -172,19 +170,6 @@ jobs:
         if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prewarm) }}
         run: nix flake update --flake "path:."
 
-      - name: Restore and save Nix store
-        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prewarm) }}
-        uses: nix-community/cache-nix-action@v7
-        with:
-          primary-key: ${{ github.workflow }}-${{ matrix.target.name }}-${{ hashFiles('flake.lock', '**/*.nix') }}
-          restore-prefixes-first-match: ${{ github.workflow }}-${{ matrix.target.name }}-
-          save: true
-          gc-max-store-size: 1G
-          purge: true
-          purge-primary-key: never
-          purge-prefixes: ${{ github.workflow }}-${{ matrix.target.name }}-
-          purge-created: 0
-
       - name: Build ${{ matrix.target.name }}
         run: nix build "path:.#${{ matrix.target.flake_namespace }}.${{ matrix.target.name }}${{ matrix.target.flake_suffix }}"
 
@@ -220,7 +205,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/migration-builder/nixcache-builder"
           printf '%s\n' "$RUNNER_TEMP/migration-builder" >> "$GITHUB_PATH"
 
-      # 每次运行生成一个独立的小产物，验证真实上传，避免只命中 Cachix 时空发布。
+      # 每次运行生成一个独立的小产物，验证真实上传，确保已有闭包命中缓存时仍可验证真实上传。
       - name: 创建当前平台的缓存验证产物
         env:
           NIXCACHE_PROBE_EXPR: |
@@ -408,13 +393,6 @@ jobs:
   #     - name: Temporarily update flake.lock for prewarm tests
   #       if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prewarm) }}
   #       run: nix flake update
-
-  #     - name: Restore Nix store
-  #       uses: nix-community/cache-nix-action@v7
-  #       with:
-  #         primary-key: ${{ github.workflow }}-${{ matrix.target.name }}-${{ hashFiles('flake.lock', '**/*.nix') }}
-  #         restore-prefixes-first-match: ${{ github.workflow }}-${{ matrix.target.name }}-
-  #         save: false
 
   #     - name: Build ${{ matrix.target.name }} as the existing work user
   #       run: ./tests/${{ matrix.target.name }}/build-as-user.sh "${GITHUB_WORKSPACE}"

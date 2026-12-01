@@ -1,12 +1,12 @@
 # OCI 二进制缓存发布
 
-这是缓存接入流程的第二步：由公共 CI 将新增构建产物及其运行时依赖签名后上传到 GHCR。读取入口已部署为带认证的统一 Worker。迁移期间只读取旧 Cachix，CI 不再向其发布。
+这是缓存接入流程的第二步：由公共 CI 将新增构建产物及其运行时依赖签名后上传到 GHCR。读取入口已部署为带认证的统一 Worker。CI 已停止读写旧 Cachix，Nix store 不再使用 GitHub Actions Cache。
 
 ## 工作流程
 
 入口是 [build-nix-cache.yml](../.github/workflows/build-nix-cache.yml)。两个构建节点分别处理 `aarch64-darwin` 的 Avalon 和 `x86_64-linux` 的 work-ubuntu：
 
-1. 保留两个系统的构建流程，停止向 Cachix 发布；迁移期间保留它作为读取来源。
+1. 两个系统从统一 Worker 读取私有 GHCR 缓存；官方和其他既有第三方缓存仍可补充依赖。
 2. 以固定提交 `7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf` 为基础，在远端构建带迁移补丁的 builder。补丁只跳过官方缓存签名，允许从 Cachix 和其他非官方来源取得的运行时依赖重新签名、上传到私有 GHCR；代理与发布工具仍使用固定版本。
 3. 创建包含运行 ID、运行次数和平台名称的小型验证产物，确保每次运行都能验证真实上传。
 4. 捕获 `result*` 对应的运行时闭包。使用不存在的快照文件，使检查覆盖完整闭包，而不受已有 store 路径影响。上传不依赖本地代理，因此不额外启动 setup 会话。
@@ -35,7 +35,7 @@ GHCR 不支持本项目所需的索引条件更新，因此所有写入同一生
 
 ## 迁移为私有 GHCR 包
 
-GitHub 不支持把已公开的 package 直接改回私有，因此使用独立的私有包 `public-nix-ci-private/nix-cache` 保存当前生产索引中的缓存。原来的 Cachix 配置不受此迁移影响。
+GitHub 不支持把已公开的 package 直接改回私有，因此使用独立的私有包 `public-nix-ci-private/nix-cache` 保存当前生产索引中的缓存。本节记录私有包初始化和迁移过程；当前 CI 已停止读写本人的旧 Cachix。
 
 入口为 [migrate-nix-cache-private.yml](../.github/workflows/migrate-nix-cache-private.yml)，实现为 [migrate-private.mjs](./migrate-private.mjs)。默认只检查当前包的可见性；显式启用 `migrate` 才执行迁移：
 
@@ -59,3 +59,5 @@ GitHub 不支持把已公开的 package 直接改回私有，因此使用独立�
 完整闭包也可通过 [verify-nix-cache-closure.yml](../.github/workflows/verify-nix-cache-closure.yml) 复用已有构建运行的元数据独立验证，无需再次构建。两个平台在独立远端 Runner 上向全新文件缓存下载，使用 zstd 保存验证缓存，避免默认 xz 的重压缩开销。
 
 发布前额外核对回执中的 NAR 散列、未压缩大小、引用与真实 Ed25519 签名。上游导出器会把大于原始大小的压缩大小错误写入 `NarSize`，迁移补丁同时修复此问题；已发布条目可通过 `repair-nix-cache-metadata.yml` 对照原始构建元数据仅更正大小，NAR blob 和签名不变。
+
+日常构建已删除 `nix-community/cache-nix-action`，只保留 Worker 最终产物与 Rust 编译工具的 Actions Cache。完整闭包验证通过后，旧 Cachix 内容由用户在网页后台手动清空。
