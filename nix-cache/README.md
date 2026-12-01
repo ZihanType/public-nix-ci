@@ -49,3 +49,7 @@ GitHub 不支持把已公开的 package 直接改回私有，因此使用独立�
 私有 GHCR 需要授权读取。后续接入代理时应同时限制代理客户端访问，避免带有读取令牌的公开代理绕过 GHCR 的私有权限。
 
 本地可运行 `node --test nix-cache/tests/migrate-private.test.mjs`，检查命名空间与清单引用重写、分片引用的 NAR 复制以及公开目标拦截。
+
+## 带认证的 Cloudflare Worker
+
+第三步的部署、令牌权限和真实下载验证见 [WORKER.md](./WORKER.md)。

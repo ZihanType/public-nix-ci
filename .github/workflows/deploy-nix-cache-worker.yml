@@ -1,0 +1,150 @@
+name: Deploy Private Nix Cache Workers
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: 编译并部署两个带认证的 Worker，随后验证真实缓存下载
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nixcache-worker-deployment
+  cancel-in-progress: false
+
+env:
+  NIXCACHE_UPSTREAM_REV: 7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
+  NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+
+jobs:
+  build-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: 验证认证边界
+        run: node --test nix-cache/tests/worker-auth.test.mjs
+      - name: 获取固定版本的上游源码
+        uses: actions/checkout@v7
+        with:
+          repository: shaogme/nixcache-oci
+          ref: ${{ env.NIXCACHE_UPSTREAM_REV }}
+          path: upstream
+      - name: 复用 Rust 下载及编译缓存
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/worker-build
+            upstream/target
+          key: nixcache-worker-${{ runner.os }}-worker-build-0.8.5-${{ hashFiles('upstream/Cargo.lock') }}
+      - name: 在远端安装 Worker 编译工具
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+          if ! command -v worker-build >/dev/null || [[ "$(worker-build --version)" != '0.8.5' ]]; then
+            cargo install worker-build --version 0.8.5 --locked
+          fi
+      - name: 编译 Wasm 并添加私有入口
+        working-directory: upstream/crates/nixcache-worker
+        run: |
+          worker-build --release
+          cp ../../../nix-cache/worker-auth.mjs ../../../nix-cache/worker-entry.mjs .
+          mkdir -p ../../../worker-package
+          cp -R build worker-auth.mjs worker-entry.mjs ../../../worker-package/
+      - name: 检查 Wrangler 打包
+        run: |
+          node nix-cache/prepare-workers.mjs --offline
+          npx --yes wrangler@4.170.0 deploy --dry-run --config worker-package/wrangler-aarch64-darwin.json
+      - name: 保存部署产物
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nixcache-worker-package
+          path: worker-package/
+          retention-days: 7
+
+  prepare-cloudflare:
+    if: inputs.deploy
+    needs: build-worker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: 创建平台独立的 KV 与部署配置
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          NIXCACHE_WORKERS_SUBDOMAIN: ${{ vars.NIXCACHE_WORKERS_SUBDOMAIN }}
+        run: node nix-cache/prepare-workers.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nixcache-worker-config
+          path: worker-package/
+          retention-days: 7
+
+  deploy-worker:
+    if: inputs.deploy
+    needs: [build-worker, prepare-cloudflare]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [aarch64-darwin, x86_64-linux]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nixcache-worker-package
+          path: worker-package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nixcache-worker-config
+          path: worker-package
+      - name: 部署 Worker 并绑定服务端秘密
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: worker-package
+          wranglerVersion: '4.170.0'
+          command: deploy --config wrangler-${{ matrix.system }}.json
+          secrets: |
+            GITHUB_TOKEN
+            NIXCACHE_CLIENT_AUTH
+        env:
+          GITHUB_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
+          NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
+      - name: 安装 Nix 以执行真实下载验证
+        uses: cachix/install-nix-action@v32
+      - name: 验证认证、下载及签名
+        env:
+          NIXCACHE_SYSTEM: ${{ matrix.system }}
+          NIXCACHE_GHCR_READ_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
+          NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
+        run: |
+          export NIXCACHE_WORKER_URL
+          NIXCACHE_WORKER_URL=$(jq -r --arg system "$NIXCACHE_SYSTEM" '.[] | select(.system == $system) | .url' worker-package/workers.json)
+          export NIXCACHE_NETRC_FILE="$RUNNER_TEMP/worker.netrc"
+          export NIXCACHE_PROBE_FILE="$RUNNER_TEMP/worker-probe"
+          node nix-cache/verify-worker.mjs
+          path=$(cat "$NIXCACHE_PROBE_FILE")
+          store="file://$RUNNER_TEMP/worker-verified-$NIXCACHE_SYSTEM"
+          nix copy --from "$NIXCACHE_WORKER_URL" --to "$store" \
+            --option netrc-file "$NIXCACHE_NETRC_FILE" \
+            --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$path"
+          nix store verify --store "$store" --sigs-needed 1 \
+            --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$path"
+          printf '已验证 %s：%s\n' "$NIXCACHE_SYSTEM" "$NIXCACHE_WORKER_URL" >> "$GITHUB_STEP_SUMMARY"

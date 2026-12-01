@@ -1,0 +1,33 @@
+# 私有缓存读取 Worker
+
+入口为 [deploy-nix-cache-worker.yml](../.github/workflows/deploy-nix-cache-worker.yml)。默认只在 GitHub Actions 编译、测试并检查 Wrangler 打包；启用 `deploy` 才创建 Cloudflare 资源并部署。
+
+## 请求路径
+
+Nix 客户端通过 HTTPS 和 netrc 中的 Basic 口令访问 Worker。认证层校验口令后，才调用固定提交的 nixcache-oci Worker；后者使用另一个只读令牌从私有 GHCR 读取索引和 NAR。客户端口令不会传给 GHCR。
+
+两个平台分别部署为 `nixcache-darwin` 与 `nixcache-linux`，各自拥有 KV namespace 与固定的 `NIXCACHE_SYSTEM`。上游的内存索引缓存按 Worker 隔离，避免不同架构共享同一个全局缓存。KV 仅保存读取元数据，NAR 留在 GHCR。
+
+所有入口都要求认证，包括 `nix-cache-info`、narinfo、NAR、状态和公钥。缺少服务端凭据时返回 503，口令缺失或错误时返回 401。只允许 GET、HEAD，所有响应设为 `Cache-Control: private, no-store`。`workers.dev` 的预览链接关闭。客户端的 Nix 配置只保存 netrc 文件路径，口令文件放在 Nix store 之外并限制为 0600。
+
+## 配置值
+
+| GitHub Actions 配置 | 类型 | 用途 |
+| --- | --- | --- |
+| `CLOUDFLARE_ACCOUNT_ID` | Variable | 指定部署账户 |
+| `NIXCACHE_WORKERS_SUBDOMAIN` | Variable | 账户尚无 workers.dev 子域名时使用的名称；已有子域名则复用 |
+| `CLOUDFLARE_API_TOKEN` | Secret | 仅部署时使用，不绑定到 Worker |
+| `NIXCACHE_GHCR_READ_TOKEN` | Secret | classic PAT，仅需 `read:packages`，部署为 Worker 的 `GITHUB_TOKEN` Secret |
+| `NIXCACHE_CLIENT_AUTH` | Secret | `Basic ` 加 `nixcache:随机口令` 的 Base64，部署为同名 Worker Secret |
+
+Cloudflare 令牌限定到当前账户，权限为 Workers Scripts Edit、Workers KV Storage Edit、Account Settings Read。无需域名或 Zone 权限。令牌可以设置到期日；到期前需要更换对应 GitHub Secret 并重新部署。CI 自带的短期 `GITHUB_TOKEN` 不可用于 Worker 长期读取。
+
+部署脚本自动复用或创建两个 KV namespace，生成不含秘密的配置和地址。认证入口支持缺失秘密时关闭服务，因此首次部署过程中不会短暂公开缓存。
+
+## 验证
+
+本地只运行 `node --test nix-cache/tests/worker-auth.test.mjs`、语法检查和 actionlint。Rust、Wasm、Wrangler 安装与打包都在远端 CI 执行。
+
+部署后，CI 读取生产索引中两个平台的验证产物，确认匿名和错误口令请求返回 401，再使用认证后的 narinfo 检查 NAR 地址没有绕过 Worker。最后通过 Nix 将真实 NAR 下载到新的文件缓存，使用专用公钥验证签名。Worker 禁用其他缓存回退，这能证明数据确实来自私有 GHCR。
+
+这一步仅验证读取链路。完整系统闭包补齐、客户端接入与 Cachix 清空仍需后续迁移验证，不能仅凭小型验证产物下载成功就删除旧缓存。
