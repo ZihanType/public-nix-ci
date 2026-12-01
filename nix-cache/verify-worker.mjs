@@ -10,7 +10,7 @@ const credential = process.env.NIXCACHE_CLIENT_AUTH;
 const system = process.env.NIXCACHE_SYSTEM;
 const base = new URL(process.env.NIXCACHE_WORKER_URL);
 assert.equal(base.protocol, 'https:');
-assert.match(base.hostname, /^nixcache-(darwin|linux)\.[a-z0-9-]+\.workers\.dev$/);
+assert.match(base.hostname, /^nixcache\.[a-z0-9-]+\.workers\.dev$/);
 assert.match(credential ?? '', /^Basic [A-Za-z0-9+/]+=*$/);
 
 const authorization = await fetch('https://ghcr.io/token?' + new URLSearchParams({ service: 'ghcr.io', scope: `repository:${repo}:pull` }), {

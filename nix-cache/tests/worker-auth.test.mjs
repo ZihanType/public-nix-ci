@@ -3,7 +3,7 @@ import test from 'node:test';
 import { authenticatedWorker } from '../worker-auth.mjs';
 
 const credential = 'Basic ' + Buffer.from('nixcache:test-password').toString('base64');
-function fixture(env = { NIXCACHE_CLIENT_AUTH: credential, GITHUB_TOKEN: 'registry-secret' }) {
+function fixture(env = { NIXCACHE_CLIENT_AUTH: credential, GITHUB_TOKEN: 'registry-secret' }, options) {
   const calls = [];
   class Upstream {
     constructor() { this.env = env; }
@@ -12,7 +12,7 @@ function fixture(env = { NIXCACHE_CLIENT_AUTH: credential, GITHUB_TOKEN: 'regist
       return new Response('private NAR bytes', { headers: { 'Cache-Control': 'public, max-age=3600' } });
     }
   }
-  return { worker: new (authenticatedWorker(Upstream))(), calls };
+  return { worker: new (authenticatedWorker(Upstream, options))(), calls };
 }
 
 test('所有读取入口拒绝匿名与错误口令，且不调用上游', async () => {
@@ -56,4 +56,13 @@ test('HEAD 兼容 GET 路由，客户端不能调用刷新写操作', async () =
   const post = await worker.fetch(new Request('https://cache.example/_refresh', { method: 'POST', headers }));
   assert.equal(post.status, 405);
   assert.equal(calls.length, 1);
+});
+
+
+test('统一入口不持有注册表令牌，但仍强制客户端认证', async () => {
+  const { worker, calls } = fixture({ NIXCACHE_CLIENT_AUTH: credential }, { requireRegistryToken: false });
+  assert.equal((await worker.fetch(new Request('https://cache.example/nix-cache-info'))).status, 401);
+  assert.equal(calls.length, 0);
+  const response = await worker.fetch(new Request('https://cache.example/nix-cache-info', { headers: { Authorization: credential } }));
+  assert.equal(response.status, 200);
 });

@@ -29,7 +29,7 @@ jobs:
         with:
           node-version: '24'
       - name: 验证认证边界
-        run: node --test nix-cache/tests/worker-auth.test.mjs
+        run: node --test nix-cache/tests/worker-*.test.mjs
       - name: 获取固定版本的上游源码
         uses: actions/checkout@v7
         with:
@@ -68,10 +68,12 @@ jobs:
           cp ../../../nix-cache/worker-auth.mjs ../../../nix-cache/worker-entry.mjs .
           mkdir -p ../../../worker-package
           cp -R build worker-auth.mjs worker-entry.mjs ../../../worker-package/
+          cp ../../../nix-cache/gateway-*.mjs ../../../worker-package/
       - name: 检查 Wrangler 打包
         run: |
           node nix-cache/prepare-workers.mjs --offline
           npx --yes wrangler@4.170.0 deploy --dry-run --config worker-package/wrangler-aarch64-darwin.json
+          npx --yes wrangler@4.170.0 deploy --dry-run --config worker-package/wrangler-gateway.json
       - name: 运行真实 Wasm 入口检查认证
         run: |
           printf 'GITHUB_TOKEN="runtime-test"\nNIXCACHE_CLIENT_AUTH="Basic bml4Y2FjaGU6cnVudGltZS10ZXN0"\n' > worker-package/.dev.vars
@@ -145,26 +147,59 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
           NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
+
+  deploy-gateway:
+    if: inputs.deploy
+    needs: deploy-worker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nixcache-worker-package
+          path: worker-package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nixcache-worker-config
+          path: worker-package
+      - name: 选择统一入口的配置
+        run: cp worker-package/wrangler-gateway.json worker-package/wrangler.json
+      - name: 部署统一入口并绑定客户端口令
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: worker-package
+          wranglerVersion: '4.170.0'
+          command: deploy
+          secrets: NIXCACHE_CLIENT_AUTH
+        env:
+          NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
       - name: 安装 Nix 以执行真实下载验证
         uses: cachix/install-nix-action@v32
-      - name: 验证认证、下载及签名
+      - name: 从同一入口验证两个平台的认证、下载及签名
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          NIXCACHE_SYSTEM: ${{ matrix.system }}
           NIXCACHE_GHCR_READ_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
           NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
         run: |
           export NIXCACHE_WORKER_URL
-          NIXCACHE_WORKER_URL=$(jq -r --arg system "$NIXCACHE_SYSTEM" '.[] | select(.system == $system) | .url' worker-package/workers.json)
+          NIXCACHE_WORKER_URL=$(jq -r '.[0].url' worker-package/workers.json)
           export NIXCACHE_NETRC_FILE="$RUNNER_TEMP/worker.netrc"
-          export NIXCACHE_PROBE_FILE="$RUNNER_TEMP/worker-probe"
-          node nix-cache/verify-worker.mjs
-          path=$(cat "$NIXCACHE_PROBE_FILE")
-          store="file://$RUNNER_TEMP/worker-verified-$NIXCACHE_SYSTEM"
-          nix copy --from "$NIXCACHE_WORKER_URL" --to "$store" \
-            --option netrc-file "$NIXCACHE_NETRC_FILE" \
-            --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$path"
-          nix store verify --store "$store" --sigs-needed 1 \
-            --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$path"
-          printf '已验证 %s：%s\n' "$NIXCACHE_SYSTEM" "$NIXCACHE_WORKER_URL" >> "$GITHUB_STEP_SUMMARY"
+          for system in aarch64-darwin x86_64-linux; do
+            export NIXCACHE_SYSTEM="$system"
+            export NIXCACHE_PROBE_FILE="$RUNNER_TEMP/worker-probe-$system"
+            node nix-cache/verify-worker.mjs
+            path=$(cat "$NIXCACHE_PROBE_FILE")
+            store="file://$RUNNER_TEMP/worker-verified-$system"
+            nix copy --from "$NIXCACHE_WORKER_URL" --to "$store" \
+              --option netrc-file "$NIXCACHE_NETRC_FILE" \
+              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$path"
+            nix store verify --store "$store" --sigs-needed 1 \
+              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$path"
+            printf '已验证 %s：%s\n' "$system" "$NIXCACHE_WORKER_URL" >> "$GITHUB_STEP_SUMMARY"
+          done

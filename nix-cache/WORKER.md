@@ -6,7 +6,7 @@
 
 Nix 客户端通过 HTTPS 和 netrc 中的 Basic 口令访问 Worker。认证层校验口令后，才调用固定提交的 nixcache-oci Worker；后者使用另一个只读令牌从私有 GHCR 读取索引和 NAR。客户端口令不会传给 GHCR。
 
-两个平台分别部署为 `nixcache-darwin` 与 `nixcache-linux`，各自拥有 KV namespace 与固定的 `NIXCACHE_SYSTEM`。上游的内存索引缓存按 Worker 隔离，避免不同架构共享同一个全局缓存。KV 仅保存读取元数据，NAR 留在 GHCR。
+客户端统一使用 `https://nixcache.zihantype-nixcache.workers.dev`。入口通过 Cloudflare Service Bindings 同时查询 `nixcache-darwin` 与 `nixcache-linux`；内部服务各自拥有 KV namespace 与固定的 `NIXCACHE_SYSTEM`，关闭 workers.dev 和预览地址，避免不同架构共享上游的全局索引缓存。入口只持有客户端口令，GHCR 只读令牌只绑定在内部服务。两个平台均返回 404 时，统一入口只向固定的 `cache.nixos.org` 查询官方依赖，且不传递私有口令。内部服务出错会保留为错误。KV 仅保存读取元数据，NAR 留在 GHCR。
 
 所有入口都要求认证，包括 `nix-cache-info`、narinfo、NAR、状态和公钥。缺少服务端凭据时返回 503，口令缺失或错误时返回 401。只允许 GET、HEAD，所有响应设为 `Cache-Control: private, no-store`。`workers.dev` 的预览链接关闭。客户端的 Nix 配置只保存 netrc 文件路径，口令文件放在 Nix store 之外并限制为 0600。
 
@@ -22,7 +22,7 @@ Nix 客户端通过 HTTPS 和 netrc 中的 Basic 口令访问 Worker。认证层
 
 Cloudflare 令牌限定到当前账户，权限为 Workers Scripts Edit、Workers KV Storage Edit、Account Settings Read。无需域名或 Zone 权限。令牌可以设置到期日；到期前需要更换对应 GitHub Secret 并重新部署。CI 自带的短期 `GITHUB_TOKEN` 不可用于 Worker 长期读取。
 
-部署脚本自动复用或创建两个 KV namespace，生成不含秘密的配置和地址。认证入口支持缺失秘密时关闭服务，因此首次部署过程中不会短暂公开缓存。
+部署脚本自动复用或创建两个 KV namespace，生成不含秘密的配置和统一地址，依次部署内部服务与统一入口。认证入口支持缺失秘密时关闭服务，因此首次部署过程中不会短暂公开缓存。
 
 ## 验证
 

@@ -41,18 +41,27 @@ for (const [system, name] of [['aarch64-darwin', 'nixcache-darwin'], ['x86_64-li
   if (!kv && !offline) kv = (await cloudflare('storage/kv/namespaces', 'POST', { title })).result;
   const config = {
     name, main: 'worker-entry.mjs', compatibility_date: '2026-12-01',
-    workers_dev: true, preview_urls: false,
+    workers_dev: false, preview_urls: false,
     vars: {
       NIXCACHE_REPO: 'zihantype/public-nix-ci-private', NIXCACHE_REGISTRY: 'ghcr.io',
       REGISTRY_USERNAME: 'ZihanType', NIXCACHE_BASELINE_TAG: 'cache-index',
       NIXCACHE_SYSTEM: system, NIXCACHE_INDEX_TTL: '300',
-      // 官方缓存由 Nix 客户端自行访问，Worker 不回退，便于证明私有缓存读通。
+      // 平台服务不回退；统一入口只在两个平台都缺失时读取官方缓存。
       NIXCACHE_UPSTREAM_CACHES: '',
     },
     kv_namespaces: [{ binding: 'NIXCACHE_KV', id: kv?.id ?? '00000000000000000000000000000000' }],
   };
   await writeFile(resolve(output, `wrangler-${system}.json`), JSON.stringify(config, null, 2) + '\n');
-  workers.push({ system, name, url: `https://${name}.${subdomain}.workers.dev` });
+  workers.push({ system, name, url: `https://nixcache.${subdomain}.workers.dev` });
 }
+const gateway = {
+  name: 'nixcache', main: 'gateway-entry.mjs', compatibility_date: '2026-12-01',
+  workers_dev: true, preview_urls: false,
+  services: [
+    { binding: 'DARWIN_CACHE', service: 'nixcache-darwin' },
+    { binding: 'LINUX_CACHE', service: 'nixcache-linux' },
+  ],
+};
+await writeFile(resolve(output, 'wrangler-gateway.json'), JSON.stringify(gateway, null, 2) + '\n');
 await writeFile(resolve(output, 'workers.json'), JSON.stringify(workers, null, 2) + '\n');
 console.log(JSON.stringify(workers));

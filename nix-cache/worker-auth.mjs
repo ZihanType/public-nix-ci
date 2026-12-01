@@ -15,11 +15,11 @@ function privateResponse(body, status, extra = {}) {
   } });
 }
 
-export function authenticatedWorker(Upstream) {
+export function authenticatedWorker(Upstream, { requireRegistryToken = true } = {}) {
   return class extends Upstream {
     async fetch(request) {
       const expected = this.env.NIXCACHE_CLIENT_AUTH;
-      if (typeof expected !== 'string' || !expected.startsWith('Basic ') || !this.env.GITHUB_TOKEN) {
+      if (typeof expected !== 'string' || !expected.startsWith('Basic ') || (requireRegistryToken && !this.env.GITHUB_TOKEN)) {
         return privateResponse('Cache credentials unavailable\n', 503);
       }
       const supplied = request.headers.get('Authorization') ?? '';
