@@ -46,6 +46,8 @@ for (const [system, name] of [['aarch64-darwin', 'nixcache-darwin'], ['x86_64-li
       NIXCACHE_REPO: 'zihantype/public-nix-ci-private', NIXCACHE_REGISTRY: 'ghcr.io',
       REGISTRY_USERNAME: 'ZihanType', NIXCACHE_BASELINE_TAG: 'cache-index',
       NIXCACHE_SYSTEM: system, NIXCACHE_INDEX_TTL: '300',
+      // KV 免费写入只有每天 1,000 次；缓存缺失时直接查询 GHCR。
+      NIXCACHE_KV_WRITE: 'false',
       // 平台服务不回退；统一入口只在两个平台都缺失时读取官方缓存。
       NIXCACHE_UPSTREAM_CACHES: '',
     },

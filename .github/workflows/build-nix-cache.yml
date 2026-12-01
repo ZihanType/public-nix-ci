@@ -75,7 +75,7 @@ jobs:
           # 必须是目标测试失败，不能把编译或环境失败当作复现。
           node -e 'const s=require("node:fs").readFileSync(process.env.RUNNER_TEMP+"/filter-before.log","utf8"); if (!s.includes("migration_tests::migrate_nonofficial_cache_signatures ... FAILED")) { process.stdout.write(s); process.exit(1); }'
           git apply ../nix-cache/builder-migration.patch
-          rustfmt +nightly --check --edition 2024 crates/nixcache-builder/src/nix/filter.rs
+          rustfmt +nightly --check --edition 2024 crates/nixcache-builder/src/nix/filter.rs crates/nixcache-builder/src/nix/exporter.rs
           cargo +nightly test -p nixcache-builder nix::filter
           cargo +nightly clippy -p nixcache-builder --all-targets
           cargo +nightly build --release -p nixcache-builder
@@ -169,7 +169,7 @@ jobs:
 
       - name: Temporarily update flake.lock for prewarm builds
         if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prewarm) }}
-        run: nix flake update
+        run: nix flake update --flake "path:."
 
       - name: Restore and save Nix store
         if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prewarm) }}
@@ -264,6 +264,8 @@ jobs:
               and all(.new_entries[];
                 any(.narinfo_meta.signatures[]; startswith(($key | split(":")[0]) + ":")))
             ' "$RUNNER_TEMP/receipt-$NIXCACHE_SYSTEM.json"
+          node "$RUNNER_TEMP/public-ci/nix-cache/receipt-metadata.mjs" \
+            "$RUNNER_TEMP/closure-$NIXCACHE_SYSTEM.json" "$RUNNER_TEMP/receipt-$NIXCACHE_SYSTEM.json"
 
   publish-index:
     timeout-minutes: 90

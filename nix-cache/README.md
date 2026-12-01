@@ -57,3 +57,5 @@ GitHub 不支持把已公开的 package 直接改回私有，因此使用独立�
 第三步的部署、令牌权限和真实下载验证见 [WORKER.md](./WORKER.md)。
 
 完整闭包也可通过 [verify-nix-cache-closure.yml](../.github/workflows/verify-nix-cache-closure.yml) 复用已有构建运行的元数据独立验证，无需再次构建。两个平台在独立远端 Runner 上向全新文件缓存下载，使用 zstd 保存验证缓存，避免默认 xz 的重压缩开销。
+
+发布前额外核对回执中的 NAR 散列、未压缩大小、引用与真实 Ed25519 签名。上游导出器会把大于原始大小的压缩大小错误写入 `NarSize`，迁移补丁同时修复此问题；已发布条目可通过 `repair-nix-cache-metadata.yml` 对照原始构建元数据仅更正大小，NAR blob 和签名不变。

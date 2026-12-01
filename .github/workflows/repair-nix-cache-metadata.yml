@@ -1,0 +1,71 @@
+name: Repair Nix Cache Size Metadata
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: 已完成构建和索引发布、保存了原始闭包与回执的运行 ID
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+  packages: write
+
+concurrency:
+  group: nixcache-production-index
+  cancel-in-progress: false
+
+env:
+  NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+  NIXCACHE_REPO: zihantype/public-nix-ci-private
+  GH_TOKEN: ${{ github.token }}
+  GITHUB_TOKEN: ${{ github.token }}
+  SOURCE_BUILD_RUN: ${{ inputs.build_run_id }}
+  RUST_LOG: info
+
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: 核对源运行并取得构建元数据
+        run: |
+          [[ "$SOURCE_BUILD_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_BUILD_RUN/jobs?per_page=100" \
+            --jq '([.jobs[] | select((.name == "Build Avalon" or .name == "Build work-ubuntu") and .conclusion == "success")] | length) == 2 and any(.jobs[].steps[]; .name == "统一发布生产索引" and .conclusion == "success")' | grep -qx true
+          test "$(gh api users/ZihanType/packages/container/public-nix-ci-private%2Fnix-cache --jq .visibility)" = private
+          gh run download "$SOURCE_BUILD_RUN" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'nixcache-closure-*' --pattern 'nixcache-receipt-*' --dir "$RUNNER_TEMP/source"
+      - name: 验证原有签名并只更正错误大小
+        run: |
+          node --test nix-cache/tests/receipt-metadata.test.mjs
+          mkdir -p "$RUNNER_TEMP/repair"
+          for system in aarch64-darwin x86_64-linux; do
+            source="$RUNNER_TEMP/source/nixcache-receipt-$system/receipt-$system.json"
+            output="$RUNNER_TEMP/repair/receipt-$system.json"
+            node nix-cache/receipt-metadata.mjs \
+              "$RUNNER_TEMP/source/nixcache-closure-$system/closure-$system.json" \
+              "$source" --repair "$output"
+            # 仅重新发布发生大小修正的条目，原始 blob 和 Nix 签名不变。
+            node --input-type=module - "$source" "$output" <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const original = JSON.parse(readFileSync(process.argv[2]));
+          const fixed = JSON.parse(readFileSync(process.argv[3]));
+          fixed.new_entries = Object.fromEntries(Object.entries(fixed.new_entries).filter(([hash, entry]) => entry.nar_size !== original.new_entries[hash].nar_size));
+          fixed.active_gc_roots = [];
+          if (!Object.keys(fixed.new_entries).length) throw new Error('没有待修复条目，停止重复发布');
+          writeFileSync(process.argv[3], JSON.stringify(fixed) + '\n');
+          NODE
+          done
+      - name: 安装固定版本的发布工具
+        uses: shaogme/nixcache-oci/install@7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
+      - name: 发布经过签名验证的大小修正
+        run: nixcache-builder promote --repo "$NIXCACHE_REPO" --receipts-dir "$RUNNER_TEMP/repair" --target-tag cache-index
+      - name: 记录修复结果
+        run: printf '已根据源运行 %s 的原始闭包修正 NAR 大小，原有签名验证通过；还需执行完整下载验证。\n' "$SOURCE_BUILD_RUN" >> "$GITHUB_STEP_SUMMARY"

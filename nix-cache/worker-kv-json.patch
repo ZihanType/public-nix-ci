@@ -1,6 +1,19 @@
 --- a/crates/nixcache-worker/src/store.rs
 +++ b/crates/nixcache-worker/src/store.rs
-@@ -118,13 +118,18 @@
+@@ -17,6 +17,12 @@
+
+ pub const DEFAULT_KV_BINDING: &str = "NIXCACHE_KV";
+
++// 免费套餐禁写 KV，读取失败或未命中时仍从 GHCR 获取完整索引。
++fn kv_writes_enabled(env: &Env) -> bool {
++    env.var("NIXCACHE_KV_WRITE")
++        .is_ok_and(|value| value.to_string() == "true")
++}
++
+ #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+ pub struct RefreshResult {
+     pub total_entries: usize,
+@@ -118,13 +124,18 @@
      fn validate_shard(
          &self,
          shard: &ShardDataPayload,
@@ -21,7 +34,7 @@
          Ok(())
      }
 
-@@ -303,7 +308,7 @@
+@@ -303,7 +314,7 @@
                  .await
          {
              let payload = wrapper.data;
@@ -30,7 +43,16 @@
                  let nar_lookup = build_nar_lookup_map(&payload.entries);
 
                  let _ = WorkerState::global().mem_shard_cache.upsert_sync(
-@@ -336,8 +341,11 @@
+@@ -330,14 +341,19 @@
+                 self.set_remote_status(true, None);
+                 let nar_lookup = build_nar_lookup_map(&payload.entries);
+
+-                if let Ok(kv) = env.kv(&self.config.kv_binding) {
++                if kv_writes_enabled(env)
++                    && let Ok(kv) = env.kv(&self.config.kv_binding)
++                {
+                     let wrapper = KVCacheWrapper {
+                         data: payload.clone(),
                          last_refresh: now,
                          manifest_digest: blob_digest.to_string(),
                      };
@@ -43,7 +65,7 @@
                          .map_err(|e| WorkerStoreError::KvPutFailed {
                              key: kv_key.clone(),
                              message: e.to_string(),
-@@ -367,7 +375,7 @@
+@@ -367,7 +383,7 @@
                          .await
                  {
                      let payload = wrapper.data;
@@ -52,3 +74,38 @@
                          let nar_lookup = build_nar_lookup_map(&payload.entries);
                          return Ok((payload, nar_lookup));
                      }
+@@ -492,19 +508,21 @@
+             })?;
+         let baseline_key = format!("baseline_v8_{}", self.config.target_system.as_str());
+
+-        let wrapper = KVCacheWrapper {
+-            data: root_data.clone(),
+-            last_refresh: now,
+-            manifest_digest: manifest_digest.clone(),
+-        };
+-        let _ = kv
+-            .put(&baseline_key, &wrapper)
+-            .map_err(|e| WorkerStoreError::KvPutFailed {
+-                key: baseline_key.clone(),
+-                message: e.to_string(),
+-            })?
+-            .execute()
+-            .await;
++        if kv_writes_enabled(env) {
++            let wrapper = KVCacheWrapper {
++                data: root_data.clone(),
++                last_refresh: now,
++                manifest_digest: manifest_digest.clone(),
++            };
++            let _ = kv
++                .put(&baseline_key, &wrapper)
++                .map_err(|e| WorkerStoreError::KvPutFailed {
++                    key: baseline_key.clone(),
++                    message: e.to_string(),
++                })?
++                .execute()
++                .await;
++        }
+
+         WorkerState::global()
+             .mem_baseline_cache

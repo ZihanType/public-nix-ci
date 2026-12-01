@@ -41,3 +41,5 @@ Cloudflare 令牌限定到当前账户，权限为 Workers Scripts Edit、Worker
 ## 大文件原生转发
 
 完整闭包验证发现，逐块经过 Wasm 的 NAR 流在免费 Worker 的 CPU 限制下会被中断。平台入口的 `worker-cache.mjs` 仅让 Rust 查询对应 narinfo，再依据已索引的压缩 SHA-256 通过 `native-blob.mjs` 从 GHCR 原生转发字节流；数据不读入 JavaScript 数组或 Wasm 内存。注册表 Bearer 令牌仅缓存为普通字符串，跨域重定向移除 Authorization，Range 请求直接传给对象存储。客户端认证仍在所有入口强制执行。
+
+默认设置 `NIXCACHE_KV_WRITE=false`，不消耗 KV 每天 1,000 次的免费写入额度。已有 KV 可读取，缺失或过期时从私有 GHCR 获取索引，并保留 Worker 内存缓存；实际 NAR 始终原生流式转发。部署验证不能要求先成功写入 KV。

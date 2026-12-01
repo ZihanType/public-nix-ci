@@ -36,13 +36,12 @@ const root = JSON.parse(zstdDecompressSync(rootBytes));
 assert.equal(root.repo, 'zihantype/public-nix-ci-private');
 const shards = root.shards.filter(shard => shard.entry_count > 0);
 let probe;
-let probeShard;
 for (const shard of shards) {
   const bytes = Buffer.from(await (await registry('blobs/' + shard.blob_digest)).arrayBuffer());
   const data = JSON.parse(zstdDecompressSync(bytes));
   const entries = Array.isArray(data.entries) ? data.entries : Object.values(data.entries);
   probe = entries.find(entry => entry.narinfo_meta.store_path.endsWith('-nixcache-probe'));
-  if (probe) { probeShard = shard; break; }
+  if (probe) break;
 }
 assert.ok(probe, '生产索引中没有验证产物');
 const path = probe.narinfo_meta.store_path;
@@ -76,40 +75,9 @@ for (let attempt = 0; attempt < 24; attempt++) {
   }
 }
 if (error) throw error;
-// KV 往返必须保留全部条目；这会直接捕获 JS Map 被序列化为空对象的问题。
-const account = process.env.CLOUDFLARE_ACCOUNT_ID;
-const cfToken = process.env.CLOUDFLARE_API_TOKEN;
-assert.ok(account && cfToken, '验证 KV 完整性需要 Cloudflare 读取权限');
-async function cloudflare(path) {
-  const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/storage/kv/${path}`, {
-    headers: { Authorization: 'Bearer ' + cfToken }, signal: AbortSignal.timeout(15000),
-  });
-  assert.equal(response.status, 200, '无法读取 Cloudflare KV 验证数据');
-  return response.json();
-}
-let namespace;
-for (let page = 1; ; page++) {
-  const data = await cloudflare('namespaces?per_page=100&page=' + page);
-  namespace = data.result.find(item => item.title === 'nixcache-production-' + system);
-  if (namespace || page >= (data.result_info?.total_pages ?? 1)) break;
-}
-assert.ok(namespace, '缺少平台 KV');
-let kvError;
-for (let attempt = 0; attempt < 24; attempt++) {
-  try {
-    const wrapper = await cloudflare('namespaces/' + namespace.id + '/values/' + encodeURIComponent('shard_v8_' + probeShard.blob_digest));
-    assert.equal(wrapper.manifest_digest, probeShard.blob_digest);
-    assert.equal(Object.keys(wrapper.data.entries).length, probeShard.entry_count, 'KV 中的分片条目丢失');
-    assert.equal(wrapper.data.entries[hash]?.narinfo_meta.store_path, path, 'KV 中的验证产物丢失');
-    kvError = null;
-    break;
-  } catch (caught) {
-    kvError = caught;
-    await new Promise(resolve => setTimeout(resolve, 5000));
-  }
-}
-if (kvError) throw kvError;
-console.log('KV 往返后的分片条目已验证：' + system);
+// 默认禁写 KV，验证必须在没有新增 KV 缓存时也能读取正确元数据。
+assert.ok(narinfo.includes('NarSize: ' + probe.nar_size + '\n'));
+assert.ok(narinfo.includes('NarHash: ' + probe.narinfo_meta.nar_hash + '\n'));
 const narURL = new URL(narinfo.match(/^URL: (.+)$/m)?.[1], base);
 assert.equal(narURL.origin, base.origin, 'NAR 不得绕过 Worker 认证');
 await checkDenied(narURL.pathname);

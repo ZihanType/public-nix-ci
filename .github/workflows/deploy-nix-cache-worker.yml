@@ -36,7 +36,7 @@ jobs:
           repository: shaogme/nixcache-oci
           ref: ${{ env.NIXCACHE_UPSTREAM_REV }}
           path: upstream
-      - name: 修复上游 KV 分片的 JSON 序列化与完整性校验
+      - name: 修复 KV 完整性并默认关闭额度有限的写入
         run: git -C upstream apply ../nix-cache/worker-kv-json.patch
       - name: 复用 Rust 下载及编译缓存
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
