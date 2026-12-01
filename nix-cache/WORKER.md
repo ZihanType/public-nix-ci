@@ -37,3 +37,7 @@ Cloudflare 令牌限定到当前账户，权限为 Workers Scripts Edit、Worker
 固定版本的 Worker SDK 会把 Rust HashMap 转成 JavaScript Map，再交给 JSON.stringify，导致分片的 entries 被写成空对象。首次从 GHCR 读取能成功，另一实例从 KV 读取却返回 404。部署时应用 [worker-kv-json.patch](./worker-kv-json.patch)：先通过 serde_json 生成 JSON 字符串，再写入 KV；读取缓存分片时同时核对条目数量和 Merkle 散列。旧的空分片会失效并重新从 GHCR 读取，不删除 GHCR 数据。
 
 上线验证会读取真实 KV 中的分片，确认验证产物与条目数量均保留，再由 Nix 下载到新的文件缓存并检查签名。验证步骤临时使用 Cloudflare 令牌读取 KV；该令牌不绑定到 Worker。
+
+## 大文件原生转发
+
+完整闭包验证发现，逐块经过 Wasm 的 NAR 流在免费 Worker 的 CPU 限制下会被中断。平台入口的 `worker-cache.mjs` 仅让 Rust 查询对应 narinfo，再依据已索引的压缩 SHA-256 通过 `native-blob.mjs` 从 GHCR 原生转发字节流；数据不读入 JavaScript 数组或 Wasm 内存。注册表 Bearer 令牌仅缓存为普通字符串，跨域重定向移除 Authorization，Range 请求直接传给对象存储。客户端认证仍在所有入口强制执行。

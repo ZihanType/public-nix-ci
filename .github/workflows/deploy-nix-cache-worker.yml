@@ -65,9 +65,9 @@ jobs:
         working-directory: upstream/crates/nixcache-worker
         run: |
           worker-build --release
-          cp ../../../nix-cache/worker-auth.mjs ../../../nix-cache/worker-entry.mjs .
+          cp ../../../nix-cache/worker-auth.mjs ../../../nix-cache/worker-entry.mjs ../../../nix-cache/worker-cache.mjs ../../../nix-cache/native-blob.mjs .
           mkdir -p ../../../worker-package
-          cp -R build worker-auth.mjs worker-entry.mjs ../../../worker-package/
+          cp -R build worker-auth.mjs worker-entry.mjs worker-cache.mjs native-blob.mjs ../../../worker-package/
           cp ../../../nix-cache/gateway-*.mjs ../../../worker-package/
       - name: 检查 Wrangler 打包
         run: |
