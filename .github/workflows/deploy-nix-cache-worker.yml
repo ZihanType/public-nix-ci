@@ -32,7 +32,7 @@ jobs:
         run: node --test nix-cache/tests/worker-*.test.mjs
       - name: 复用已验证的 Worker 最终产物
         id: worker-package-cache
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: worker-package
           # 必须精确匹配全部打包输入，不允许用旧版本产物回退。
@@ -49,7 +49,7 @@ jobs:
         run: git -C upstream apply ../nix-cache/worker-kv-json.patch
       - name: 复用 Rust 下载及编译缓存
         if: steps.worker-package-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
