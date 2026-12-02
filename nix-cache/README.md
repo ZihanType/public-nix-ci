@@ -14,7 +14,7 @@
 
 入口是 [build-nix-cache.yml](../.github/workflows/build-nix-cache.yml)。两个构建节点分别处理 `aarch64-darwin` 的 Avalon 和 `x86_64-linux` 的 work-ubuntu：
 
-1. 两个系统从统一 Worker 读取私有 GHCR 缓存；官方和其他既有第三方缓存仍可补充依赖。
+1. 两个系统在 Runner 内启动只监听 `127.0.0.1:37515` 的原生代理，使用短期 `GITHUB_TOKEN` 直接读取私有 GHCR；官方和其他既有第三方缓存仍可补充依赖。构建阶段不访问 Cloudflare Worker。
 2. 以固定提交 `7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf` 为基础，在远端构建带迁移补丁的 builder。补丁只跳过官方缓存签名，允许从 Cachix 和其他非官方来源取得的运行时依赖重新签名、上传到私有 GHCR；代理与发布工具仍使用固定版本。
 3. 创建包含运行 ID、运行次数和平台名称的小型验证产物，确保每次运行都能验证真实上传。
 4. 捕获 `result*` 对应的运行时闭包。使用不存在的快照文件，使检查覆盖完整闭包，而不受已有 store 路径影响。上传不依赖本地代理，因此不额外启动 setup 会话。
@@ -37,7 +37,7 @@ GHCR 不支持本项目所需的索引条件更新，因此所有写入同一生
 
 原始工具会跳过所有带外部签名的路径，不能直接完成迁移。`builder-migration.patch` 调整此行为，`builder-migration-test.patch` 在远端先复现丢失非官方依赖的问题，再验证修复。官方路径仍由 `cache.nixos.org` 提供。
 
-每次构建都会保存系统根路径及完整闭包的路径、NAR 散列、大小和引用。启用手动输入 `verify_closures` 或仓库 Variable `NIXCACHE_VERIFY_FULL_CLOSURE=true` 时，发布节点从统一 Worker 向全新的文件缓存下载两个系统的整个运行时闭包；逐项核对内容和引用，并验证至少一个可信签名。统一入口只能访问私有 GHCR 和官方缓存，不能读取 Cachix。两个闭包均验证成功后，才允许清空旧缓存。
+每次构建都会保存系统根路径及完整闭包的路径、NAR 散列、大小和引用。启用手动输入 `verify_closures` 或仓库 Variable `NIXCACHE_VERIFY_FULL_CLOSURE=true` 时，发布节点通过 Runner 内代理向全新的文件缓存下载两个系统的整个运行时闭包；逐项核对内容和引用，并验证至少一个可信签名。代理只回退到官方缓存，不使用旧 Cachix。两个闭包均验证成功后，才允许清空旧缓存。
 
 本流程迁移当前配置需要的依赖，不保留未被当前系统引用的历史垃圾。日常构建保留小型探针下载验证，完整验证用于迁移和后续专项检查。
 
@@ -65,6 +65,20 @@ GitHub 不支持把已公开的 package 直接改回私有，因此使用独立�
 第三步的部署、令牌权限和真实下载验证见 [WORKER.md](./WORKER.md)。
 
 完整闭包也可通过 [verify-nix-cache-closure.yml](../.github/workflows/verify-nix-cache-closure.yml) 复用已有构建运行的元数据独立验证，无需再次构建。两个平台在独立远端 Runner 上向全新文件缓存下载，使用 zstd 保存验证缓存，避免默认 xz 的重压缩开销。
+
+## CI 与 Worker 的访问边界
+
+| 流程 | 读取路径 | 线上 Worker 请求 |
+| --- | --- | --- |
+| 日常构建、发布后验证 | Runner 内代理 → 私有 GHCR | 0 |
+| 完整闭包和批量元数据验证 | Runner 内代理 → GHCR，官方依赖回源 cache.nixos.org | 0 |
+| 大文件散列与压缩格式验证 | Runner 内代理 → 私有 GHCR | 0 |
+| Wasm、认证和 KV 回归检查 | Runner 内的测试实例 → GHCR | 0 |
+| Worker 部署后或手动读取验收 | 线上统一入口，小型专用探针 | 必要的小量访问 |
+
+`proxy-session.sh` 负责启动、就绪检查和清理原生代理；`download-closure.sh` 与 `probe-proxy-metadata.mjs` 只接受固定回环地址，避免把 Worker 误设为批量下载源。CI 使用 GitHub 自带的短期令牌，不需要 Worker 的客户端口令。
+
+线上读取验收统一复用 [verify-nix-cache-worker.yml](../.github/workflows/verify-nix-cache-worker.yml)，只在手动触发或实际部署后运行。每个平台只允许一个压缩前后均不超过 64KiB、无运行时引用的探针。元数据与认证检查固定六次请求，失败即停止；Nix 下载只尝试一次，不执行整轮重试。不得通过该入口做闭包遍历或批量压力测试。
 
 发布前额外核对回执中的 NAR 散列、未压缩大小、引用与真实 Ed25519 签名。上游导出器会把大于原始大小的压缩大小错误写入 `NarSize`，迁移补丁同时修复此问题；已发布条目可通过 `repair-nix-cache-metadata.yml` 对照原始构建元数据仅更正大小，NAR blob 和签名不变。
 

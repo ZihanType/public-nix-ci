@@ -215,28 +215,14 @@ jobs:
           secrets: NIXCACHE_CLIENT_AUTH
         env:
           NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
-      - name: 安装 Nix 以执行真实下载验证
-        uses: cachix/install-nix-action@v32
-      - name: 从同一入口验证两个平台的认证、下载及签名
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          NIXCACHE_GHCR_READ_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
-          NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
-        run: |
-          export NIXCACHE_WORKER_URL
-          NIXCACHE_WORKER_URL=$(jq -r '.[0].url' worker-package/workers.json)
-          export NIXCACHE_NETRC_FILE="$RUNNER_TEMP/worker.netrc"
-          for system in aarch64-darwin x86_64-linux; do
-            export NIXCACHE_SYSTEM="$system"
-            export NIXCACHE_PROBE_FILE="$RUNNER_TEMP/worker-probe-$system"
-            node nix-cache/verify-worker.mjs
-            path=$(cat "$NIXCACHE_PROBE_FILE")
-            store="file://$RUNNER_TEMP/worker-verified-$system"
-            nix copy --from "$NIXCACHE_WORKER_URL" --to "$store" \
-              --option netrc-file "$NIXCACHE_NETRC_FILE" \
-              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$path"
-            nix store verify --store "$store" --sigs-needed 1 \
-              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$path"
-            printf '已验证 %s：%s\n' "$system" "$NIXCACHE_WORKER_URL" >> "$GITHUB_STEP_SUMMARY"
-          done
+
+  verify-reader:
+    if: inputs.deploy
+    needs: deploy-gateway
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/verify-nix-cache-worker.yml
+    secrets:
+      NIXCACHE_GHCR_READ_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
+      NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}

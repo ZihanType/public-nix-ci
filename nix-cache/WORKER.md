@@ -26,11 +26,13 @@ Cloudflare 令牌限定到当前账户，权限为 Workers Scripts Edit、Worker
 
 ## 验证
 
+日常 CI、完整闭包、批量元数据和大文件验证均改为由 Runner 内代理直读 GHCR，不访问线上 Worker。Wasm 与 KV 测试在 Runner 的本地 Wrangler 实例执行，也不消耗线上 Worker 请求额度。具体边界见 [README.md](./README.md#ci-与-worker-的访问边界)。
+
 完整闭包验证还捕获到 GHCR 返回 HTTP 503/522，而上游读取层只会重试认证。当前元数据 GET 和原生 NAR 读取会对 502、503、504、522、524 最多重试两次，分别等待 250/500ms；等待不占用 Worker CPU。认证拒绝和路径不存在按原状态处理，开始转发 NAR 正文后不重放。远端 Rust 测试覆盖临时错误恢复、次数上限和 404，Node 测试覆盖原生读取的同类行为。
 
 本地只运行 `node --test nix-cache/tests/worker-auth.test.mjs`、语法检查和 actionlint。Rust、Wasm、Wrangler 安装与打包都在远端 CI 执行。
 
-部署后，CI 读取生产索引中两个平台的验证产物，确认匿名和错误口令请求返回 401，再使用认证后的 narinfo 检查 NAR 地址没有绕过 Worker。最后通过 Nix 将真实 NAR 下载到新的文件缓存，使用专用公钥验证签名。专用验证产物只发布到私有 GHCR，因此可以验证私有读取链路；官方依赖仍允许由统一入口回源 cache.nixos.org。
+部署后与手动检查统一调用 [verify-nix-cache-worker.yml](../.github/workflows/verify-nix-cache-worker.yml)。每个平台只选择一个不超过 64KiB、无运行时引用的专用探针，固定六次元数据与认证请求；失败即停止，不重试整轮检查。随后由 Nix 下载该单个 NAR 到新的文件缓存并核对可信签名，文件传输尝试次数限制为一次。专用验证产物只发布到私有 GHCR，因此可以验证私有读取链路。
 
 部署中的小型探针用于检查读取链路；清理旧缓存前还必须完成系统闭包验证。迁移验收记录见 [README.md](./README.md#迁移验收)。后续可独立运行 [verify-nix-cache-worker.yml](../.github/workflows/verify-nix-cache-worker.yml)，检查包可见性、客户端认证、两个平台的真实下载与签名，无需重新部署。
 

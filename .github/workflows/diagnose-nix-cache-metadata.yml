@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
   actions: read
+  packages: read
+
+env:
+  NIXCACHE_REPO: zihantype/public-nix-ci-private
+  GITHUB_TOKEN: ${{ github.token }}
+  VERSION: 7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
 
 jobs:
   probe:
@@ -43,15 +49,16 @@ jobs:
           path: closure
           run-id: ${{ inputs.build_run_id }}
           github-token: ${{ github.token }}
-      - name: 并发检查全部元数据且不自动重试
+      - uses: shaogme/nixcache-oci/install@7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
+      - name: 通过 Runner 内代理并发检查全部元数据
         env:
-          NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
-          NIXCACHE_WORKER_URL: https://nixcache.zihantype-nixcache.workers.dev
+          NIXCACHE_SYSTEM: ${{ matrix.system }}
+          NIXCACHE_PROXY_UPSTREAM: https://cache.nixos.org
           NIXCACHE_CLOSURE_FILE: closure/closure-${{ matrix.system }}.json
           NIXCACHE_PROBE_REPORT: metadata-probe-${{ matrix.system }}.json
-          # 两个平台已完成真实全量下载；本检查每个路径只读一次以节省免费请求额度。
+          # 每个路径只读一次，保留故障信号；批量读取不经过线上 Worker。
           NIXCACHE_PROBE_ROUNDS: '1'
-        run: node nix-cache/probe-worker-metadata.mjs
+        run: bash nix-cache/proxy-session.sh run node nix-cache/probe-proxy-metadata.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

@@ -1,4 +1,4 @@
-name: Diagnose Nix Cache Large Stream
+name: Verify GHCR Large Stream
 
 on:
   workflow_dispatch:
@@ -22,28 +22,16 @@ jobs:
           node-version: '24'
       - uses: cachix/install-nix-action@v32
       - uses: shaogme/nixcache-oci/install@7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
-      - name: 比较同一大文件的原生代理与 Worker 下载
+      - name: 直读 GHCR 验证大文件散列和压缩内容
         env:
-          NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
-          NIXCACHE_WORKER_URL: https://nixcache.zihantype-nixcache.workers.dev
+          NIXCACHE_SYSTEM: x86_64-linux
         run: |
-          nixcache-proxy --repo "$NIXCACHE_REPO" --system x86_64-linux --upstream '' > "$RUNNER_TEMP/native-proxy.log" 2>&1 &
-          proxy_pid=$!
-          trap 'kill "$proxy_pid" 2>/dev/null || true' EXIT
-          for _ in {1..30}; do
-            if curl --fail --silent http://127.0.0.1:37515/nix-cache-info > /dev/null; then break; fi
-            sleep 1
-          done
+          bash nix-cache/proxy-session.sh run bash -euo pipefail <<'CHECK'
           hash=g76mmk5p0dq63dmrrfmn2g3351l3bc51
-          curl --fail --silent --show-error "http://127.0.0.1:37515/$hash.narinfo" > "$RUNNER_TEMP/stream.narinfo"
+          curl --fail --silent --show-error "$NIXCACHE_PROXY_URL/$hash.narinfo" > "$RUNNER_TEMP/stream.narinfo"
           nar=$(sed -n 's/^URL: //p' "$RUNNER_TEMP/stream.narinfo")
-          curl --fail --silent --show-error --max-time 300 "http://127.0.0.1:37515/$nar" --output "$RUNNER_TEMP/native.nar.zst"
-          node -e 'const fs=require("node:fs"),crypto=require("node:crypto"); const info=fs.readFileSync(process.env.RUNNER_TEMP+"/stream.narinfo","utf8"); const expected=info.match(/^FileHash: sha256:([a-f0-9]{64})$/m)[1]; const data=fs.readFileSync(process.env.RUNNER_TEMP+"/native.nar.zst"); if(crypto.createHash("sha256").update(data).digest("hex")!==expected)throw new Error("原生下载压缩散列不一致"); console.log("原生下载压缩散列正确，字节数："+data.length);'
+          [[ "$nar" == nar/* ]]
+          curl --fail --silent --show-error --max-time 300 "$NIXCACHE_PROXY_URL/$nar" --output "$RUNNER_TEMP/native.nar.zst"
+          node -e 'const fs=require("node:fs"),crypto=require("node:crypto"); const info=fs.readFileSync(process.env.RUNNER_TEMP+"/stream.narinfo","utf8"); const expected=info.match(/^FileHash: sha256:([a-f0-9]{64})$/m)[1]; const data=fs.readFileSync(process.env.RUNNER_TEMP+"/native.nar.zst"); if(crypto.createHash("sha256").update(data).digest("hex")!==expected)throw new Error("压缩散列不一致"); console.log("GHCR 原生下载压缩散列正确，字节数："+data.length);'
           zstd --quiet --test "$RUNNER_TEMP/native.nar.zst"
-          echo '原生代理：大文件完整且压缩格式有效。'
-          export NIXCACHE_NETRC_FILE="$RUNNER_TEMP/stream.netrc"
-          node nix-cache/write-netrc.mjs
-          curl --fail --silent --show-error --max-time 300 --netrc-file "$NIXCACHE_NETRC_FILE" \
-            "$NIXCACHE_WORKER_URL/$nar" --output "$RUNNER_TEMP/worker.nar.zst"
-          zstd --quiet --test "$RUNNER_TEMP/worker.nar.zst"
-          cmp "$RUNNER_TEMP/native.nar.zst" "$RUNNER_TEMP/worker.nar.zst"
+          CHECK

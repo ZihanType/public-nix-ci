@@ -2,6 +2,12 @@ name: Verify Private Nix Cache Reader
 
 on:
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      NIXCACHE_GHCR_READ_TOKEN:
+        required: true
+      NIXCACHE_CLIENT_AUTH:
+        required: true
 
 permissions:
   contents: read
@@ -45,12 +51,13 @@ jobs:
           export NIXCACHE_NETRC_FILE="$RUNNER_TEMP/reader.netrc"
           export NIXCACHE_PROBE_FILE="$RUNNER_TEMP/reader-probe"
           trap 'rm -f "$NIXCACHE_NETRC_FILE"' EXIT
-          # 复用部署验收逻辑；读取源只指定 Worker，避免其他客户端缓存参与。
+          # 每个平台只验证一个 <=64KiB 且无引用的小探针；失败即停止。
           node nix-cache/verify-worker.mjs
           path=$(cat "$NIXCACHE_PROBE_FILE")
           store="file://$RUNNER_TEMP/reader-verified"
           nix copy --from "$NIXCACHE_WORKER_URL" --to "$store" \
             --option netrc-file "$NIXCACHE_NETRC_FILE" \
+            --option filetransfer-retry-attempts 1 \
             --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$path"
           nix store verify --store "$store" --sigs-needed 1 \
             --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$path"

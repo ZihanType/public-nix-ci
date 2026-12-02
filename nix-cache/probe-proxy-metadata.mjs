@@ -3,10 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const closure = JSON.parse(readFileSync(process.env.NIXCACHE_CLOSURE_FILE, 'utf8'));
-const base = new URL(process.env.NIXCACHE_WORKER_URL);
-assert.equal(base.origin, 'https://nixcache.zihantype-nixcache.workers.dev');
-const authorization = process.env.NIXCACHE_CLIENT_AUTH;
-assert.match(authorization ?? '', /^Basic [A-Za-z0-9+/]+=*$/);
+const base = new URL(process.env.NIXCACHE_PROXY_URL);
+assert.equal(base.href, 'http://127.0.0.1:37515/', '批量检查必须直读 Runner 内代理');
 const paths = Array.isArray(closure.paths) ? closure.paths : Object.keys(closure.paths);
 const hashes = paths.map(path => {
   const storePath = typeof path === 'string' ? path : path.path;
@@ -26,7 +24,7 @@ for (let round = 0; round < rounds; round++) {
       const hash = hashes[next++];
       try {
         const response = await fetch(new URL('/' + hash + '.narinfo', base), {
-          headers: { Authorization: authorization }, signal: AbortSignal.timeout(90000),
+          redirect: 'error', signal: AbortSignal.timeout(90000),
         });
         const body = await response.text();
         if (response.status !== 200 || !body.includes('StorePath: /nix/store/' + hash + '-')) {

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { zstdDecompressSync } from 'node:zlib';
+import { checkWorker, maxProbeBytes } from './check-worker.mjs';
 
 const repo = 'zihantype/public-nix-ci-private/nix-cache';
 const types = 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json';
@@ -40,47 +41,13 @@ for (const shard of shards) {
   const bytes = Buffer.from(await (await registry('blobs/' + shard.blob_digest)).arrayBuffer());
   const data = JSON.parse(zstdDecompressSync(bytes));
   const entries = Array.isArray(data.entries) ? data.entries : Object.values(data.entries);
-  probe = entries.find(entry => entry.narinfo_meta.store_path.endsWith('-nixcache-probe'));
+  probe = entries.find(entry => entry.narinfo_meta.store_path.endsWith('-nixcache-probe')
+    && entry.narinfo_meta.references.length === 0
+    && entry.nar_size <= maxProbeBytes && entry.narinfo_meta.file_size <= maxProbeBytes);
   if (probe) break;
 }
 assert.ok(probe, '生产索引中没有验证产物');
-const path = probe.narinfo_meta.store_path;
-const hash = path.slice('/nix/store/'.length).split('-')[0];
-const narinfoPath = `/${hash}.narinfo`;
-
-async function checkDenied(pathname, auth) {
-  const response = await fetch(new URL(pathname, base), { headers: auth ? { Authorization: auth } : {}, redirect: 'manual' });
-  assert.equal(response.status, 401, `未授权访问必须拒绝：${pathname}`);
-  assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
-}
-// 新部署和 GHCR 索引传播最多等待约两分钟；任何错误都不能判为成功。
-let narinfo;
-let error;
-for (let attempt = 0; attempt < 24; attempt++) {
-  try {
-    await checkDenied('/nix-cache-info');
-    await checkDenied('/_status');
-    await checkDenied(narinfoPath);
-    await checkDenied(narinfoPath, 'Basic incorrect');
-    const response = await fetch(new URL(narinfoPath, base), { headers: { Authorization: credential }, redirect: 'manual' });
-    assert.equal(response.status, 200, '已认证 narinfo 读取失败');
-    assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
-    narinfo = await response.text();
-    assert.ok(narinfo.includes('StorePath: ' + path));
-    error = null;
-    break;
-  } catch (caught) {
-    error = caught;
-    await new Promise(resolve => setTimeout(resolve, 5000));
-  }
-}
-if (error) throw error;
-// 默认禁写 KV，验证必须在没有新增 KV 缓存时也能读取正确元数据。
-assert.ok(narinfo.includes('NarSize: ' + probe.nar_size + '\n'));
-assert.ok(narinfo.includes('NarHash: ' + probe.narinfo_meta.nar_hash + '\n'));
-const narURL = new URL(narinfo.match(/^URL: (.+)$/m)?.[1], base);
-assert.equal(narURL.origin, base.origin, 'NAR 不得绕过 Worker 认证');
-await checkDenied(narURL.pathname);
+const path = await checkWorker(probe, { base, credential });
 const decoded = Buffer.from(credential.slice(6), 'base64').toString('utf8');
 const colon = decoded.indexOf(':');
 assert.ok(colon > 0);
