@@ -122,12 +122,12 @@
 -            })?;
 -        let baseline_key = format!("baseline_v8_{}", self.config.target_system.as_str());
 +        if kv_writes_enabled(env) {
-+            let kv = env
-+                .kv(&self.config.kv_binding)
-+                .map_err(|e| WorkerStoreError::KvGetFailed {
-+                    key: self.config.kv_binding.clone(),
-+                    message: e.to_string(),
-+                })?;
++            let kv =
++                env.kv(&self.config.kv_binding)
++                    .map_err(|e| WorkerStoreError::KvGetFailed {
++                        key: self.config.kv_binding.clone(),
++                        message: e.to_string(),
++                    })?;
 +            let baseline_key = format!("baseline_v8_{}", self.config.target_system.as_str());
 
 -        let wrapper = KVCacheWrapper {
