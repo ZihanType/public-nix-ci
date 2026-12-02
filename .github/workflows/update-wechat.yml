@@ -5,6 +5,11 @@ on:
     # 北京时间每天 08:23，避开整点调度高峰。
     - cron: "23 0 * * *"
   workflow_dispatch:
+    inputs:
+      tests_only:
+        description: 仅运行组件测试，不下载或发布官方安装包
+        type: boolean
+        default: false
 
 concurrency:
   # 发布和索引推送可恢复；不取消已经开始发布的任务。
@@ -41,6 +46,7 @@ jobs:
         run: python3 -m unittest discover -s tests -v
 
       - name: 校验、发布并更新索引
+        if: github.event_name != 'workflow_dispatch' || !inputs.tests_only
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -u scripts/update-wechat.py

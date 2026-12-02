@@ -23,6 +23,28 @@ def response(content, length=None, status=200):
 
 
 class DownloadTests(unittest.TestCase):
+    def test_http_error_responses_are_closed_before_retry(self):
+        streams = [io.BytesIO(b"error") for _ in range(5)]
+        failures = [
+            urllib.error.HTTPError("https://example.com/package", status, "failure", {}, stream)
+            for status, stream in zip([403, 404, 429, 500, 503], streams)
+        ]
+        opener = MagicMock()
+        opener.open.side_effect = failures + [response(b"complete")]
+        try:
+            with tempfile.TemporaryDirectory() as temp, patch(
+                "wechat_mirror.download.urllib.request.build_opener", return_value=opener
+            ), patch("wechat_mirror.download.time.sleep") as sleep:
+                # 重试开始前必须已释放错误响应，不能等待异常被垃圾回收。
+                sleep.side_effect = lambda _: self.assertTrue(
+                    failures[sleep.call_count - 1].closed, "HTTP 错误响应未关闭"
+                )
+                download("https://example.com/package", Path(temp) / "package")
+            self.assertTrue(all(stream.closed for stream in streams))
+        finally:
+            for error in failures:
+                error.close()
+
     def test_network_and_http_failures_retry_past_three_attempts_with_capped_backoff(self):
         url = "https://example.com/package"
         failures = [

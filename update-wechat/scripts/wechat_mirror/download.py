@@ -87,6 +87,9 @@ def download(
             destination.unlink(missing_ok=True)
             raise
         except (OSError, urllib.error.URLError, http.client.HTTPException) as error:
+            # open() 抛出的 HTTPError 同时持有响应，尚未进入上面的 with。
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
             destination.unlink(missing_ok=True)
             print(
                 f"下载 {destination.name} 失败（第 {attempt} 次）：{error}；"
