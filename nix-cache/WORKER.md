@@ -42,6 +42,8 @@ Cloudflare 令牌限定到当前账户，权限为 Workers Scripts Edit、Worker
 
 完整闭包验证发现，逐块经过 Wasm 的 NAR 流在免费 Worker 的 CPU 限制下会被中断。平台入口的 `worker-cache.mjs` 仅让 Rust 查询对应 narinfo，再依据已索引的压缩 SHA-256 通过 `native-blob.mjs` 从 GHCR 原生转发字节流；数据不读入 JavaScript 数组或 Wasm 内存。注册表 Bearer 令牌仅缓存为普通字符串，跨域重定向移除 Authorization，Range 请求直接传给对象存储。客户端认证仍在所有入口强制执行。
 
-默认设置 `NIXCACHE_KV_WRITE=false`，不消耗 KV 每天 1,000 次的免费写入额度。已有 KV 可读取，缺失或过期时从私有 GHCR 获取索引，并保留 Worker 内存缓存；实际 NAR 始终原生流式转发。部署验证不能要求先成功写入 KV。
+默认设置 `NIXCACHE_KV_READ=false` 和 `NIXCACHE_KV_WRITE=false`，不消耗 KV 读写额度。根索引、分片和错误回退均绕过 KV，从私有 GHCR 获取索引并保留 Worker 内存缓存；实际 NAR 始终原生流式转发。KV 绑定不存在时也能读取元数据。
 
 `worker-package` 最终产物按固定上游版本、Rust 补丁、入口代码和打包工作流的摘要缓存。精确命中后跳过工具安装、编译和打包；单元测试仍运行，部署后的认证、下载及签名验证也仍运行。构建缓存不保存真实部署凭据，运行时自测文件会先清理；缓存失效时自动重新打包。
+
+2026-12-02 的 Avalon 构建暴露了只关闭 KV 写入的问题：旧根索引超过五分钟后失效，但仍每分钟被读取并经 `serde_wasm_bindgen` 反序列化，浪费免费 CPU。`verify-kv-bypass.mjs` 在真实 Wasm 中统计 KV 调用；旧版本在一次请求中读取两次而失败，修复后要求读取次数为零，并覆盖无 KV 绑定的情况。该检查只在远端读取 narinfo，不下载 NAR。

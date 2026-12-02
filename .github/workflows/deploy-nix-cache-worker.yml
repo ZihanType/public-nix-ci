@@ -36,7 +36,7 @@ jobs:
         with:
           path: worker-package
           # 必须精确匹配全部打包输入，不允许用旧版本产物回退。
-          key: nixcache-worker-package-v1-${{ env.NIXCACHE_UPSTREAM_REV }}-${{ hashFiles('nix-cache/worker-*.mjs', 'nix-cache/native-blob.mjs', 'nix-cache/gateway-*.mjs', 'nix-cache/worker-*.patch', 'nix-cache/prepare-workers.mjs', 'nix-cache/smoke-worker.mjs', '.github/workflows/deploy-nix-cache-worker.yml') }}
+          key: nixcache-worker-package-v1-${{ env.NIXCACHE_UPSTREAM_REV }}-${{ hashFiles('nix-cache/worker-*.mjs', 'nix-cache/native-blob.mjs', 'nix-cache/gateway-*.mjs', 'nix-cache/worker-*.patch', 'nix-cache/prepare-workers.mjs', 'nix-cache/smoke-worker.mjs', 'nix-cache/verify-kv-bypass.mjs', 'nix-cache/tests/worker-kv-runtime-entry.mjs', '.github/workflows/deploy-nix-cache-worker.yml') }}
       - name: 获取固定版本的上游源码
         if: steps.worker-package-cache.outputs.cache-hit != 'true'
         uses: actions/checkout@v7
@@ -44,7 +44,7 @@ jobs:
           repository: shaogme/nixcache-oci
           ref: ${{ env.NIXCACHE_UPSTREAM_REV }}
           path: upstream
-      - name: 修复 KV 完整性并默认关闭额度有限的写入
+      - name: 修复 KV 完整性并默认关闭 KV 读写
         if: steps.worker-package-cache.outputs.cache-hit != 'true'
         run: git -C upstream apply ../nix-cache/worker-kv-json.patch
       - name: 复用 Rust 下载及编译缓存
@@ -96,6 +96,14 @@ jobs:
           worker_pid=$!
           trap 'kill "$worker_pid" 2>/dev/null || true; rm -f worker-package/.dev.vars' EXIT
           node nix-cache/smoke-worker.mjs || { cat "$RUNNER_TEMP/worker-runtime.log"; exit 1; }
+      - name: 验证真实元数据请求绕过 KV
+        if: steps.worker-package-cache.outputs.cache-hit != 'true'
+        env:
+          NIXCACHE_GHCR_READ_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
+          NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
+        run: |
+          node nix-cache/verify-kv-bypass.mjs
+          node nix-cache/verify-kv-bypass.mjs --without-kv
       - name: 清理打包验证临时文件
         if: steps.worker-package-cache.outputs.cache-hit != 'true'
         run: rm -rf worker-package/.wrangler worker-package/.dev.vars

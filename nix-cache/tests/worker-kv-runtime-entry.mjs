@@ -3,6 +3,7 @@ import Worker from './worker-entry.mjs';
 let reads = 0;
 export default class extends Worker {
   constructor(ctx, env) {
+    if (!env.NIXCACHE_KV) { super(ctx, env); return; }
     const kv = new Proxy(env.NIXCACHE_KV, {
       get(target, name) {
         const value = Reflect.get(target, name, target);
