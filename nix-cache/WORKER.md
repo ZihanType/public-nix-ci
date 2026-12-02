@@ -6,7 +6,7 @@
 
 Nix 客户端通过 HTTPS 和 netrc 中的 Basic 口令访问 Worker。认证层校验口令后，才调用固定提交的 nixcache-oci Worker；后者使用另一个只读令牌从私有 GHCR 读取索引和 NAR。客户端口令不会传给 GHCR。
 
-客户端统一使用 `https://nixcache.zihantype-nixcache.workers.dev`。入口通过 Cloudflare Service Bindings 同时查询 `nixcache-darwin` 与 `nixcache-linux`；内部服务各自拥有 KV namespace 与固定的 `NIXCACHE_SYSTEM`，关闭 workers.dev 和预览地址，避免不同架构共享上游的全局索引缓存。入口只持有客户端口令，GHCR 只读令牌只绑定在内部服务。两个平台均返回 404 时，统一入口只向固定的 `cache.nixos.org` 查询官方依赖，且不传递私有口令。内部服务出错会保留为错误。KV 仅保存读取元数据，NAR 留在 GHCR。
+客户端统一使用 `https://nixcache.zihantype-nixcache.workers.dev`。入口通过 Cloudflare Service Bindings 同时查询 `nixcache-darwin` 与 `nixcache-linux`；内部服务各自拥有 KV namespace 与固定的 `NIXCACHE_SYSTEM`，关闭 workers.dev 和预览地址，避免不同架构共享上游的全局索引缓存。入口只持有客户端口令，GHCR 只读令牌只绑定在内部服务。两个平台均返回 404 时，统一入口只向固定的 `cache.nixos.org` 查询官方依赖，且不传递私有口令。内部服务出错会保留为错误。当前配置禁用 KV 读写，元数据使用内存缓存并从 GHCR 回源，NAR 留在 GHCR。
 
 所有入口都要求认证，包括 `nix-cache-info`、narinfo、NAR、状态和公钥。缺少服务端凭据时返回 503，口令缺失或错误时返回 401。只允许 GET、HEAD，所有响应设为 `Cache-Control: private, no-store`。`workers.dev` 的预览链接关闭。客户端的 Nix 配置只保存 netrc 文件路径，口令文件放在 Nix store 之外并限制为 0600。
 
@@ -30,15 +30,15 @@ Cloudflare 令牌限定到当前账户，权限为 Workers Scripts Edit、Worker
 
 本地只运行 `node --test nix-cache/tests/worker-auth.test.mjs`、语法检查和 actionlint。Rust、Wasm、Wrangler 安装与打包都在远端 CI 执行。
 
-部署后，CI 读取生产索引中两个平台的验证产物，确认匿名和错误口令请求返回 401，再使用认证后的 narinfo 检查 NAR 地址没有绕过 Worker。最后通过 Nix 将真实 NAR 下载到新的文件缓存，使用专用公钥验证签名。Worker 禁用其他缓存回退，这能证明数据确实来自私有 GHCR。
+部署后，CI 读取生产索引中两个平台的验证产物，确认匿名和错误口令请求返回 401，再使用认证后的 narinfo 检查 NAR 地址没有绕过 Worker。最后通过 Nix 将真实 NAR 下载到新的文件缓存，使用专用公钥验证签名。专用验证产物只发布到私有 GHCR，因此可以验证私有读取链路；官方依赖仍允许由统一入口回源 cache.nixos.org。
 
-这一步仅验证读取链路。完整系统闭包补齐、客户端接入与 Cachix 清空仍需后续迁移验证，不能仅凭小型验证产物下载成功就删除旧缓存。
+部署中的小型探针用于检查读取链路；清理旧缓存前还必须完成系统闭包验证。迁移验收记录见 [README.md](./README.md#迁移验收)。后续可独立运行 [verify-nix-cache-worker.yml](../.github/workflows/verify-nix-cache-worker.yml)，检查包可见性、客户端认证、两个平台的真实下载与签名，无需重新部署。
 
 ## 上游 KV 序列化修复
 
 固定版本的 Worker SDK 会把 Rust HashMap 转成 JavaScript Map，再交给 JSON.stringify，导致分片的 entries 被写成空对象。首次从 GHCR 读取能成功，另一实例从 KV 读取却返回 404。部署时应用 [worker-kv-json.patch](./worker-kv-json.patch)：先通过 serde_json 生成 JSON 字符串，再写入 KV；读取缓存分片时同时核对条目数量和 Merkle 散列。旧的空分片会失效并重新从 GHCR 读取，不删除 GHCR 数据。
 
-上线验证会读取真实 KV 中的分片，确认验证产物与条目数量均保留，再由 Nix 下载到新的文件缓存并检查签名。验证步骤临时使用 Cloudflare 令牌读取 KV；该令牌不绑定到 Worker。
+当前部署禁用 KV 读写，不依赖已有 KV 内容。打包检查在真实 Wasm 中覆盖保留绑定和移除绑定两种情况，均要求元数据请求的 KV 读取次数为零；上线后再由 Nix 下载到新的文件缓存并检查签名。
 
 ## 大文件原生转发
 

@@ -2,6 +2,14 @@
 
 这是缓存接入流程的第二步：由公共 CI 将新增构建产物及其运行时依赖签名后上传到 GHCR。读取入口已部署为带认证的统一 Worker。CI 已停止读写旧 Cachix，Nix store 不再使用 GitHub Actions Cache。
 
+## 迁移验收
+
+2026-12-02，两个系统的完整闭包已从统一 Worker 下载，并逐项核对内容、引用和可信签名：Avalon 749 个路径，work-ubuntu 1,454 个路径。用户随后确认已删除旧 Cachix 缓存。日常构建继续向私有 GHCR 发布新增产物，旧 Cachix 不再参与读写。
+
+删除后的读取验收使用 [verify-nix-cache-worker.yml](../.github/workflows/verify-nix-cache-worker.yml)。它在全新远端 Runner 上确认 GHCR 包仍为私有，检查匿名与错误口令访问被拒绝，再从统一入口下载两个平台的专用验证产物并校验签名。该流程只执行读取，可独立运行，无需重新构建系统或部署 Worker。
+
+2026-12-02，用户在 Cachix 网页后台清空旧缓存后，[删除后验收运行](https://github.com/ZihanType/public-nix-ci/actions/runs/46801296090)的两个平台均通过。迁移完成，统一入口仍要求客户端认证。
+
 ## 工作流程
 
 入口是 [build-nix-cache.yml](../.github/workflows/build-nix-cache.yml)。两个构建节点分别处理 `aarch64-darwin` 的 Avalon 和 `x86_64-linux` 的 work-ubuntu：
