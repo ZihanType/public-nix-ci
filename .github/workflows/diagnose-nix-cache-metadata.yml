@@ -49,6 +49,7 @@ jobs:
           path: closure
           run-id: ${{ inputs.build_run_id }}
           github-token: ${{ github.token }}
+      - uses: cachix/install-nix-action@v32
       - uses: shaogme/nixcache-oci/install@7c1a288dfa5d2ef6df6cb461be52302bc62ec9cf
       - name: 通过 Runner 内代理并发检查全部元数据
         env:
