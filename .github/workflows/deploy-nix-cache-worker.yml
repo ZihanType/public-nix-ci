@@ -73,6 +73,15 @@ jobs:
           rustup toolchain install nightly --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
           rustfmt +nightly --check --edition 2024 crates/nixcache-worker/src/store.rs
           cargo +nightly clippy -p nixcache-worker --target wasm32-unknown-unknown --lib
+      - name: 验证 OCI 读取能恢复临时回源错误
+        if: steps.worker-package-cache.outputs.cache-hit != 'true'
+        working-directory: upstream
+        run: |
+          git apply ../nix-cache/worker-read-retry-test.patch
+          if [[ -f ../nix-cache/worker-read-retry.patch ]]; then
+            git apply ../nix-cache/worker-read-retry.patch
+          fi
+          cargo +nightly test -p nixcache-oci --test client_read_retry --test client_auth
       - name: 编译 Wasm 并添加私有入口
         if: steps.worker-package-cache.outputs.cache-hit != 'true'
         working-directory: upstream/crates/nixcache-worker

@@ -50,22 +50,6 @@ jobs:
           NIXCACHE_CLOSURE_FILE: closure/closure-${{ matrix.system }}.json
           NIXCACHE_PROBE_REPORT: metadata-probe-${{ matrix.system }}.json
         run: node nix-cache/probe-worker-metadata.mjs
-      - uses: cachix/install-nix-action@v32
-      - name: 使用 Nix 原生请求模式遍历元数据且不重试整个命令
-        env:
-          NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
-          NIXCACHE_WORKER_URL: https://nixcache.zihantype-nixcache.workers.dev
-          NIXCACHE_NETRC_FILE: ${{ runner.temp }}/probe.netrc
-          NIXCACHE_CLOSURE_FILE: closure/closure-${{ matrix.system }}.json
-          NIXCACHE_LOG: ${{ runner.temp }}/nix-metadata.log
-        run: |
-          node nix-cache/write-netrc.mjs
-          root=$(jq -r .root "$NIXCACHE_CLOSURE_FILE")
-          nix path-info --store "$NIXCACHE_WORKER_URL" --recursive --json --json-format 1 \
-            --option netrc-file "$NIXCACHE_NETRC_FILE" \
-            --option narinfo-cache-positive-ttl 0 --option narinfo-cache-negative-ttl 0 \
-            "$root" > "$RUNNER_TEMP/paths.json" 2> >(tee "$NIXCACHE_LOG" >&2)
-          node -e 'const fs=require("node:fs");const s=fs.readFileSync(process.env.NIXCACHE_LOG,"utf8");const n=(s.match(/HTTP error 502/g)||[]).length;console.log(JSON.stringify({http502:n}));if(n)process.exit(1);'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
