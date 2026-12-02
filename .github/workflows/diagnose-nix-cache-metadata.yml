@@ -49,6 +49,8 @@ jobs:
           NIXCACHE_WORKER_URL: https://nixcache.zihantype-nixcache.workers.dev
           NIXCACHE_CLOSURE_FILE: closure/closure-${{ matrix.system }}.json
           NIXCACHE_PROBE_REPORT: metadata-probe-${{ matrix.system }}.json
+          # 两个平台已完成真实全量下载；本检查每个路径只读一次以节省免费请求额度。
+          NIXCACHE_PROBE_ROUNDS: '1'
         run: node nix-cache/probe-worker-metadata.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
