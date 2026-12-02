@@ -15,6 +15,17 @@ function privateResponse(body, status, extra = {}) {
   } });
 }
 
+function debugServiceFailure(error, env) {
+  let message = String(error);
+  for (const name of ['GITHUB_TOKEN', 'NIXCACHE_CLIENT_AUTH']) {
+    if (env[name]) message = message.replaceAll(env[name], '<REDACTED>');
+  }
+  message = message.replace(/gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '<REDACTED>');
+  message = message.replace(/(https?:\/\/[^?\s]+)\?[^\s)]+/g, '$1?<REDACTED>');
+  // 临时诊断仅记录已脱敏的内部错误，不记录请求头或凭据。
+  console.error('[DEBUG-502-a4f2]', message.slice(0, 1800));
+}
+
 export function authenticatedWorker(Upstream, { requireRegistryToken = true } = {}) {
   return class extends Upstream {
     async fetch(request) {
@@ -36,13 +47,15 @@ export function authenticatedWorker(Upstream, { requireRegistryToken = true } = 
       sanitized.headers.delete('Authorization');
       try {
         const response = await super.fetch(sanitized);
+        if (response.status >= 500) debugServiceFailure(await response.clone().text(), this.env);
         const headers = new Headers(response.headers);
         headers.set('Cache-Control', 'private, no-store');
         headers.set('Vary', 'Authorization');
         return new Response(request.method === 'HEAD' ? null : response.body, {
           status: response.status, statusText: response.statusText, headers,
         });
-      } catch {
+      } catch (error) {
+        debugServiceFailure(error?.stack ?? error, this.env);
         // 注册表错误可能含内部信息，客户端只接收通用错误。
         return privateResponse('Cache upstream unavailable\n', 502);
       }
