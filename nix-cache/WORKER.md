@@ -26,6 +26,8 @@ Cloudflare 令牌限定到当前账户，权限为 Workers Scripts Edit、Worker
 
 ## 验证
 
+完整闭包验证还捕获到 GHCR 返回 HTTP 503/522，而上游读取层只会重试认证。当前元数据 GET 和原生 NAR 读取会对 502、503、504、522、524 最多重试两次，分别等待 250/500ms；等待不占用 Worker CPU。认证拒绝和路径不存在按原状态处理，开始转发 NAR 正文后不重放。远端 Rust 测试覆盖临时错误恢复、次数上限和 404，Node 测试覆盖原生读取的同类行为。
+
 本地只运行 `node --test nix-cache/tests/worker-auth.test.mjs`、语法检查和 actionlint。Rust、Wasm、Wrangler 安装与打包都在远端 CI 执行。
 
 部署后，CI 读取生产索引中两个平台的验证产物，确认匿名和错误口令请求返回 401，再使用认证后的 narinfo 检查 NAR 地址没有绕过 Worker。最后通过 Nix 将真实 NAR 下载到新的文件缓存，使用专用公钥验证签名。Worker 禁用其他缓存回退，这能证明数据确实来自私有 GHCR。

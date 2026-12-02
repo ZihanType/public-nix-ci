@@ -6,6 +6,37 @@ import { nativeNarWorker } from '../worker-cache.mjs';
 const digest = 'sha256:' + 'a'.repeat(64);
 const env = { NIXCACHE_REGISTRY: 'ghcr.io', NIXCACHE_REPO: 'zihantype/public-nix-ci-private', GITHUB_TOKEN: 'registry-secret' };
 
+test('临时 522/503 后能取得 NAR，重试前取消失败响应且不重放已开始的流', async () => {
+  let reads = 0, canceled = 0;
+  const waits = [];
+  const reader = createBlobReader(async url => {
+    if (String(url).includes('/token?')) return Response.json({ token: 'bearer' });
+    reads++;
+    if (reads < 3) return new Response(new ReadableStream({ cancel() { canceled++; } }), { status: reads === 1 ? 522 : 503 });
+    return new Response('nar-content');
+  }, async delay => { waits.push(delay); });
+  const result = await reader(env, digest, new Request('https://cache.example/nar/test'));
+  assert.equal(await result.text(), 'nar-content');
+  assert.equal(reads, 3);
+  assert.equal(canceled, 2);
+  assert.deepEqual(waits, [250, 500]);
+});
+
+test('持续上游故障最多读取三次，权限错误立即失败', async () => {
+  for (const status of [503, 403]) {
+    let reads = 0;
+    const waits = [];
+    const reader = createBlobReader(async url => {
+      if (String(url).includes('/token?')) return Response.json({ token: 'bearer' });
+      reads++;
+      return new Response('unavailable', { status });
+    }, async delay => { waits.push(delay); });
+    await assert.rejects(reader(env, digest, new Request('https://cache.example/nar/test')), /Registry blob unavailable/);
+    assert.equal(reads, status === 503 ? 3 : 1);
+    assert.equal(waits.length, status === 503 ? 2 : 0);
+  }
+});
+
 test('原生流在返回响应前不读取 NAR 字节，跨域重定向不传递令牌', async () => {
   const calls = [];
   let pulls = 0;

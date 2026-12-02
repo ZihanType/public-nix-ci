@@ -78,9 +78,7 @@ jobs:
         working-directory: upstream
         run: |
           git apply ../nix-cache/worker-read-retry-test.patch
-          if [[ -f ../nix-cache/worker-read-retry.patch ]]; then
-            git apply ../nix-cache/worker-read-retry.patch
-          fi
+          git apply ../nix-cache/worker-read-retry.patch
           cargo +nightly test -p nixcache-oci --test client_read_retry --test client_auth
       - name: 编译 Wasm 并添加私有入口
         if: steps.worker-package-cache.outputs.cache-hit != 'true'
