@@ -1,0 +1,36 @@
+name: Diagnose Nix Cache KV Reads
+
+on:
+  workflow_dispatch:
+    inputs:
+      worker_build_run:
+        description: 包含 nixcache-worker-package 产物的已完成构建运行 ID
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  reproduce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nixcache-worker-package
+          path: worker-package
+          run-id: ${{ inputs.worker_build_run }}
+          github-token: ${{ github.token }}
+      - name: 生成远端本地测试配置
+        run: node nix-cache/prepare-workers.mjs --offline
+      - name: 检查真实 Wasm 是否绕过 KV 读取
+        env:
+          NIXCACHE_GHCR_READ_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
+          NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
+        run: node nix-cache/verify-kv-bypass.mjs
