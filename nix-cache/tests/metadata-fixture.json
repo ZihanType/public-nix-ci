@@ -1,0 +1,43 @@
+{
+  "info": {
+    "path": "/nix/store/7m12xrrnkq1ys71l5fx4slw63bsajyn1-jq-1.8.2-man",
+    "ca": null,
+    "deriver": "/nix/store/3rr5wiybhvkwr5bwjklwr3krmaj03mhl-jq-1.8.2.drv",
+    "narHash": "sha256-3pddip2NaYwIt/qdjdOYRKEeLbXyfI6/tLZ7/6+LreA=",
+    "narSize": 38448,
+    "references": [],
+    "registrationTime": 1796145884,
+    "signatures": [
+      "niks3.numtide.com-1:HgCV8fby+80dTZkNP22w3Y2bNMADIQLcZ8nj94XeV6Q53puME7+dw9YHXeWTm37VFFR4F7MpH7NTw4ZYNy5bDA=="
+    ],
+    "storeDir": "/nix/store",
+    "ultimate": false,
+    "version": 1
+  },
+  "entry": {
+    "name": "jq-1.8.2-man",
+    "system": "aarch64-darwin",
+    "narinfo_meta": {
+      "store_path": "/nix/store/7m12xrrnkq1ys71l5fx4slw63bsajyn1-jq-1.8.2-man",
+      "nar_basename": "7m12xrrnkq1ys71l5fx4slw63bsajyn1.nar.zst",
+      "compression": "zstd",
+      "file_hash": "sha256:cafe43850ce7e85fc4267dfeeeb24ac21cd469eee6730e14b3a8c185b2e6c5d5",
+      "file_size": 38457,
+      "nar_hash": "sha256-3pddip2NaYwIt/qdjdOYRKEeLbXyfI6/tLZ7/6+LreA=",
+      "references": [],
+      "deriver": "3rr5wiybhvkwr5bwjklwr3krmaj03mhl-jq-1.8.2.drv",
+      "signatures": [
+        "niks3.numtide.com-1:HgCV8fby+80dTZkNP22w3Y2bNMADIQLcZ8nj94XeV6Q53puME7+dw9YHXeWTm37VFFR4F7MpH7NTw4ZYNy5bDA==",
+        "zihan-oci-1:GmSz+M8KRA8v9My0Uf8z5PPL9bL8CM14IgaVhz1ZXRUzybNAKVI3LA+W8hRRI0rQviq0iUzifUHVVVuy2+kCDg=="
+      ],
+      "ca": null
+    },
+    "nar_digest": "sha256:cafe43850ce7e85fc4267dfeeeb24ac21cd469eee6730e14b3a8c185b2e6c5d5",
+    "nar_size": 38457,
+    "added": "2026-12-01T17:27:41Z",
+    "origin": {
+      "run_id": 46700599935,
+      "job_id": "build-cache"
+    }
+  }
+}

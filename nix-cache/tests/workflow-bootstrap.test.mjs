@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+test('安装代理工具前，Nix 不能请求尚未启动的回环缓存', async () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/build-nix-cache.yml', import.meta.url), 'utf8');
+  const build = workflow.split('\n  build-cache:')[1].split('\n  publish-index:')[0];
+  const installation = build.split('      - name: Install Nix\n')[1].split('\n      - name:')[0];
+  const substitutes = installation.match(/extra-substituters = (.+)/)?.[1] ?? '';
+  const loopback = substitutes.match(/http:\/\/127\.0\.0\.1:\d+/g) ?? [];
+
+  // 使用已关闭的临时端口复现安装阶段的真实 HTTP 连接拒绝，不访问任何线上缓存。
+  const server = createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  const refused = [];
+  for (const source of loopback) {
+    try {
+      await fetch(source.replace(/:\d+$/, ':' + port) + '/nix-cache-info');
+    } catch (error) {
+      assert.equal(error.cause?.code, 'ECONNREFUSED');
+      refused.push(source + '/nix-cache-info: Could not connect to server');
+    }
+  }
+  assert.deepEqual(refused, [], '安装工具时代理尚未启动，不应把它配置成可用缓存');
+});
+
+test('代理就绪后才把回环缓存传给后续步骤，保留既有 NIX_CONFIG', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/build-nix-cache.yml', import.meta.url), 'utf8');
+  const start = workflow.indexOf('      - name: 启动 Runner 内的 GHCR 读取代理');
+  const enable = workflow.indexOf('      - name: 启用已就绪的 GHCR 缓存');
+  assert.ok(start > 0 && enable > start);
+  const block = workflow.slice(enable).split('\n      - name:')[0];
+  const script = block.split('        run: |\n')[1].split('\n').map(line => line.replace(/^          /, '')).join('\n');
+  const directory = mkdtempSync(join(tmpdir(), 'nixcache-bootstrap-test-'));
+  try {
+    const output = join(directory, 'github-env');
+    const result = spawnSync('bash', ['-c', script], { env: { ...process.env, GITHUB_ENV: output, NIX_CONFIG: 'max-jobs = 1\nkeep-outputs = false' }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const lines = readFileSync(output, 'utf8').trim().split('\n');
+    const marker = lines[0].split('<<')[1];
+    assert.equal(lines.pop(), marker);
+    assert.deepEqual(lines.slice(1), ['max-jobs = 1', 'keep-outputs = false', 'extra-substituters = http://127.0.0.1:37515']);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});

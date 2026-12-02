@@ -15,55 +15,82 @@ on:
         required: false
         type: boolean
         default: false
+      verify_closures:
+        description: 发布后通过 Runner 内代理直读 GHCR，校验两个系统的完整闭包
+        type: boolean
+        default: false
 
-concurrency:
-  group: >-
-    ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.client_payload.source_run_id || github.ref }}
-  cancel-in-progress: true
+env:
+  NIXCACHE_REPO: zihantype/public-nix-ci-private
+  # 第一步生成的专用公钥；对应私钥只保存在 NIX_SIGNING_KEY Secret 中。
+  NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
 
 jobs:
+  validate-runtime:
+    name: 检查缓存读取与发布边界
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - name: 检查缓存读取路由与探针请求上限
+        run: node --test nix-cache/tests/*.test.mjs
+
   build-cache:
+    needs: validate-runtime
+    # 只取消重复的构建阶段；已进入发布或 GC 的任务继续持有写锁。
+    concurrency:
+      group: >-
+        nixcache-build-${{ github.event_name }}-${{ github.event.client_payload.source_run_id || github.ref }}-${{ matrix.target.system }}
+      cancel-in-progress: true
     name: Build ${{ matrix.target.name }}
     runs-on: ${{ matrix.target.runner }}
     permissions:
       actions: write
       contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
         target:
           - name: Avalon
             runner: macos-26
+            system: aarch64-darwin
             flake_namespace: darwinConfigurations
             flake_suffix: .system
-          # - name: nixos-world
-          #   runner: ubuntu-26.04-arm
-          #   flake_namespace: nixosConfigurations
-          #   flake_suffix: .config.system.build.toplevel
-          - &work_ubuntu
-            name: work-ubuntu
+          - name: work-ubuntu
             runner: ubuntu-22.04
+            system: x86_64-linux
             flake_namespace: systemConfigs
             flake_suffix: ""
         config:
-          - &nix_config
-            # A file-local constant shared by every job that installs Nix.
-            extra_substituters: >-
-              https://zihan-type.cachix.org
+          # 本任务安装 Nix 时使用的第三方依赖缓存。
+          - extra_substituters: >-
               https://cache.soopy.moe
               https://cache.numtide.com
               https://nix-community.cachix.org
               https://devenv.cachix.org
             extra_trusted_public_keys: >-
-              zihan-type.cachix.org-1:Et3+mUASnAGou+mo4Ei1jdQDUWI/UnlF1k3xvxnJzIo=
               cache.soopy.moe-1:0RZVsQeR+GOh0VQI9rvnHz55nVXkFardDqfm4+afjPo=
               niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
               nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=
               devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
     env:
-      HAS_CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN != '' }}
+      NIXCACHE_SYSTEM: ${{ matrix.target.system }}
 
     steps:
+      - name: 获取当前发布逻辑
+        uses: actions/checkout@v7
+        with:
+          path: public-ci-tools
+      - name: 将发布逻辑移到构建源目录之外
+        run: mv public-ci-tools "$RUNNER_TEMP/public-ci"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -71,94 +98,297 @@ jobs:
           token: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
           ref: ${{ github.event.client_payload.commit_sha || 'main' }}
 
-      # - uses: wimpysworld/nothing-but-nix@v10
-
       - name: Install Nix
         uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
             extra-substituters = ${{ matrix.config.extra_substituters }}
-            extra-trusted-public-keys = ${{ matrix.config.extra_trusted_public_keys }}
-            keep-derivations = false
-            keep-outputs = false
+            extra-trusted-public-keys = ${{ env.NIXCACHE_PUBLIC_KEY }} ${{ matrix.config.extra_trusted_public_keys }}
+            # 在上传前保留系统 derivation 及已实现的构建依赖。
+            keep-derivations = true
+            keep-outputs = true
+
+      - name: 安装固定版本的 OCI 缓存工具
+        uses: ZihanType/nixcache-oci/install@v1.2.0
+
+      - name: 启动 Runner 内的 GHCR 读取代理
+        id: ghcr-proxy
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NIXCACHE_PROXY_UPSTREAM: https://cache.nixos.org
+        run: bash "$RUNNER_TEMP/public-ci/nix-cache/proxy-session.sh" start
+
+      - name: 启用已就绪的 GHCR 缓存
+        run: |
+          {
+            printf 'NIX_CONFIG<<NIXCACHE_CI_CONFIG\n'
+            printf '%s\n' "${NIX_CONFIG:-}"
+            printf 'extra-substituters = http://127.0.0.1:37515\n'
+            printf 'NIXCACHE_CI_CONFIG\n'
+          } >> "$GITHUB_ENV"
 
       - name: Temporarily update flake.lock for prewarm builds
         if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prewarm) }}
-        run: nix flake update
-
-      - name: Restore and save Nix store
-        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prewarm) }}
-        uses: nix-community/cache-nix-action@v7
-        with:
-          primary-key: ${{ github.workflow }}-${{ matrix.target.name }}-${{ hashFiles('flake.lock', '**/*.nix') }}
-          restore-prefixes-first-match: ${{ github.workflow }}-${{ matrix.target.name }}-
-          save: true
-          gc-max-store-size: 1G
-          purge: true
-          purge-primary-key: never
-          purge-prefixes: ${{ github.workflow }}-${{ matrix.target.name }}-
-          purge-created: 0
-
-      - name: Warn when Cachix token is missing
-        if: ${{ env.HAS_CACHIX_AUTH_TOKEN != 'true' }}
-        run: echo "::warning::CACHIX_AUTH_TOKEN is not set, skipping Cachix configuration"
-
-      - name: Configure Cachix
-        if: ${{ env.HAS_CACHIX_AUTH_TOKEN == 'true' }}
-        uses: cachix/cachix-action@v17
-        with:
-          name: zihan-type
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-          useDaemon: false
+        run: nix flake update --flake "path:."
 
       - name: Build ${{ matrix.target.name }}
-        run: nix build "path:.#${{ matrix.target.flake_namespace }}.${{ matrix.target.name }}${{ matrix.target.flake_suffix }}"
+        run: nix build --json "path:.#${{ matrix.target.flake_namespace }}.${{ matrix.target.name }}${{ matrix.target.flake_suffix }}" > "$RUNNER_TEMP/build-$NIXCACHE_SYSTEM.json"
 
-  # test-work-ubuntu:
-  #   name: Test ${{ matrix.target.name }} as work user
-  #   runs-on: ${{ matrix.target.runner }}
-  #   permissions:
-  #     contents: read
-  #   strategy:
-  #     matrix:
-  #       target:
-  #         - *work_ubuntu
-  #       config:
-  #         - *nix_config
+      - name: 确认上传目标为私有 GHCR 包
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          visibility=$(gh api users/ZihanType/packages/container/public-nix-ci-private%2Fnix-cache --jq .visibility)
+          if [ "$visibility" != private ]; then
+            echo '::error::GHCR 包不是 private，停止上传。'
+            exit 1
+          fi
 
-  #   steps:
-  #     - name: Checkout repository
-  #       uses: actions/checkout@v7
-  #       with:
-  #         repository: ZihanType/nix-configs
-  #         token: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
-  #         ref: ${{ github.event.client_payload.commit_sha || 'main' }}
-  #         persist-credentials: false
+      # 每次运行生成一个独立的小产物，验证真实上传，确保已有闭包命中缓存时仍可验证真实上传。
+      - name: 创建当前平台的缓存验证产物
+        env:
+          NIXCACHE_PROBE_EXPR: |
+            let
+              flake = builtins.getFlake ("path:" + builtins.getEnv "GITHUB_WORKSPACE");
+              pkgs = import flake.inputs.nixpkgs { system = builtins.getEnv "NIXCACHE_SYSTEM"; };
+            in
+            pkgs.runCommand "nixcache-probe" {
+              buildRun = builtins.getEnv "GITHUB_RUN_ID" + "." + builtins.getEnv "GITHUB_RUN_ATTEMPT";
+              targetSystem = builtins.getEnv "NIXCACHE_SYSTEM";
+            } ''
+              printf '%s %s\n' "$targetSystem" "$buildRun" > "$out"
+            ''
+        run: |
+          nix build --impure --expr "$NIXCACHE_PROBE_EXPR" --out-link ./result-nixcache-probe
+          printf 'NIXCACHE_PROBE_PATH=%s\n' "$(readlink ./result-nixcache-probe)" >> "$GITHUB_ENV"
 
-  #     - name: Install Nix with container-test support
-  #       uses: cachix/install-nix-action@v32
-  #       with:
-  #         extra_nix_config: |
-  #           access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
-  #           experimental-features = nix-command flakes auto-allocate-uids cgroups
-  #           auto-allocate-uids = true
-  #           extra-substituters = ${{ matrix.config.extra_substituters }}
-  #           extra-trusted-public-keys = ${{ matrix.config.extra_trusted_public_keys }}
+      - name: 保存完整系统闭包元数据
+        env:
+          NIXCACHE_CLOSURE_FILE: ${{ runner.temp }}/closure-${{ matrix.target.system }}.json
+        run: node "$RUNNER_TEMP/public-ci/nix-cache/save-closure.mjs"
+      - name: 展开已实现的构建依赖并保存捕获元数据
+        env:
+          NIXCACHE_BUILD_FILE: ${{ runner.temp }}/build-${{ matrix.target.system }}.json
+          NIXCACHE_CLOSURE_FILE: ${{ runner.temp }}/closure-${{ matrix.target.system }}.json
+        run: node "$RUNNER_TEMP/public-ci/nix-cache/prepare-capture.mjs"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-closure-${{ matrix.target.system }}
+          path: ${{ runner.temp }}/closure-${{ matrix.target.system }}.json
+          retention-days: 7
+          overwrite: true
 
-  #     - name: Temporarily update flake.lock for prewarm tests
-  #       if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prewarm) }}
-  #       run: nix flake update
+      - name: 上传运行时及构建依赖并生成回执
+        id: capture
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
+          # 路径集合已用 --include-outputs 展开为完整闭包，上传或复用后统一续期。
+          NIXCACHE_CAPTURE_MODE: roots-only
+          NIXCACHE_STRICT_CLOSURE: 'true'
+          NIXCACHE_REGISTRY: ghcr.io
+          NIXCACHE_PROXY_URL: http://127.0.0.1:37515
+          # 不使用快照差集过滤，确保已恢复到 store 的目标闭包也接受检查。
+          NIXCACHE_SNAPSHOT_PATH: ${{ runner.temp }}/nixcache-empty-snapshot
+          NIXCACHE_UPLOAD_JOURNAL_DIR: ${{ runner.temp }}/nixcache-uploads
+          NIXCACHE_OUTPUT_RECEIPT: ${{ runner.temp }}/receipt-${{ matrix.target.system }}.json
+        run: bash "$RUNNER_TEMP/public-ci/nix-cache/capture-session.sh"
 
-  #     - name: Restore Nix store
-  #       uses: nix-community/cache-nix-action@v7
-  #       with:
-  #         primary-key: ${{ github.workflow }}-${{ matrix.target.name }}-${{ hashFiles('flake.lock', '**/*.nix') }}
-  #         restore-prefixes-first-match: ${{ github.workflow }}-${{ matrix.target.name }}-
-  #         save: false
+      - name: 保存本平台各次尝试的上传计量
+        if: always() && steps.capture.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-upload-build-${{ matrix.target.system }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nixcache-uploads/*.jsonl
+          retention-days: 7
+          if-no-files-found: error
 
-  #     - name: Build ${{ matrix.target.name }} as the existing work user
-  #       run: ./tests/${{ matrix.target.name }}/build-as-user.sh "${GITHUB_WORKSPACE}"
+      - name: 保存上传回执
+        if: always() && steps.capture.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-receipt-${{ matrix.target.system }}
+          path: ${{ runner.temp }}/receipt-${{ matrix.target.system }}.json
+          retention-days: 1
+          overwrite: true
 
-  #     - name: Test ${{ matrix.target.name }} activation on Ubuntu 22.04
-  #       run: nix build "path:.#checks.x86_64-linux.${{ matrix.target.name }}" --print-build-logs
+      - name: 检查上传完整性和签名
+        run: |
+          jq -e \
+            --arg system "$NIXCACHE_SYSTEM" \
+            --arg repo "$NIXCACHE_REPO" \
+            --arg key "$NIXCACHE_PUBLIC_KEY" \
+            --arg probe "$NIXCACHE_PROBE_PATH" \
+            --argjson candidates "$(jq '.capturePaths | length' "$RUNNER_TEMP/closure-$NIXCACHE_SYSTEM.json")" '
+              .system == $system and .repo == $repo and .public_key == $key
+              and .stats.built_paths == .stats.uploaded_blobs
+              and (.new_entries | length) == .stats.uploaded_blobs
+              and (.active_gc_roots | length) == $candidates
+              and any(.new_entries[]; .narinfo_meta.store_path == $probe)
+              and all(.new_entries[];
+                any(.narinfo_meta.signatures[]; startswith(($key | split(":")[0]) + ":")))
+            ' "$RUNNER_TEMP/receipt-$NIXCACHE_SYSTEM.json"
+          node "$RUNNER_TEMP/public-ci/nix-cache/receipt-metadata.mjs" \
+            "$RUNNER_TEMP/closure-$NIXCACHE_SYSTEM.json" "$RUNNER_TEMP/receipt-$NIXCACHE_SYSTEM.json"
+
+      - name: 停止 Runner 内的 GHCR 读取代理
+        if: always() && steps.ghcr-proxy.outcome == 'success'
+        run: bash "$RUNNER_TEMP/public-ci/nix-cache/proxy-session.sh" stop
+
+  publish-index:
+    timeout-minutes: 90
+    name: 发布、回收并验证 OCI 缓存索引
+    needs: [validate-runtime, build-cache]
+    # 定时或手动运行即使构建失败，也可按既有账本回收过期内容。
+    if: >-
+      always() && !cancelled() && needs.validate-runtime.result == 'success'
+      && (needs.build-cache.result == 'success' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    # 同一生产索引只有一个发布者，跨工作流运行串行执行。
+    concurrency:
+      group: nixcache-production-index
+      queue: max
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - name: 安装 Nix
+        uses: cachix/install-nix-action@v32
+
+      - name: 验证代理元数据排队与会话清理
+        run: node --test nix-cache/tests/proxy-session.test.mjs nix-cache/tests/prepare-capture.test.mjs
+
+      - name: 安装固定版本的 OCI 缓存工具
+        uses: ZihanType/nixcache-oci/install@v1.2.0
+
+      - name: 收集两个平台的回执
+        if: needs.build-cache.result == 'success'
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'nixcache-receipt-*' --dir "$RUNNER_TEMP/receipts"
+          for system in aarch64-darwin x86_64-linux; do
+            receipt="$RUNNER_TEMP/receipts/nixcache-receipt-$system/receipt-$system.json"
+            jq -e --arg system "$system" --arg key "$NIXCACHE_PUBLIC_KEY" \
+              '.system == $system and .public_key == $key and (.new_entries | length) > 0' \
+              "$receipt"
+          done
+
+      - name: 准备发布上传计量目录
+        run: |
+          mkdir -p "$RUNNER_TEMP/nixcache-uploads"
+          printf 'NIXCACHE_UPLOAD_JOURNAL=%s/nixcache-uploads/publish.jsonl\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: 统一发布生产索引
+        id: promote
+        if: needs.build-cache.result == 'success'
+        run: |
+          nixcache-builder promote --track-uploads --repo "$NIXCACHE_REPO" \
+            --receipts-dir "$RUNNER_TEMP/receipts" --target-tag cache-index
+
+      - name: 按最近 3 天成功发布回收缓存
+        id: gc
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: ZihanType/nixcache-oci/gc@v1.2.0
+        with:
+          repo: ${{ env.NIXCACHE_REPO }}
+          policy: last-uploaded
+          retention-days: '3'
+
+      - name: 保存发布与回收的上传计量
+        if: always() && (steps.promote.outcome != 'skipped' || steps.gc.outcome != 'skipped')
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-upload-publish-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nixcache-uploads/*.jsonl
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: 验证两个平台的远端下载及签名
+        if: needs.build-cache.result == 'success'
+        run: |
+          for system in aarch64-darwin x86_64-linux; do
+            receipt="$RUNNER_TEMP/receipts/nixcache-receipt-$system/receipt-$system.json"
+            probe=$(jq -r '.new_entries[].narinfo_meta.store_path | select(endswith("-nixcache-probe"))' "$receipt")
+            test -n "$probe"
+            # 本次运行的专用探针只发布到私有 GHCR，向新的文件缓存验证真实读取。
+            export NIXCACHE_SYSTEM="$system"
+            store="file://$RUNNER_TEMP/verified-$system"
+            bash nix-cache/proxy-session.sh run nix copy --from http://127.0.0.1:37515 --to "$store" \
+              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$probe"
+            nix store verify --store "$store" --sigs-needed 1 \
+              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$probe"
+            printf '%s：已从 GHCR 下载验证产物并验证签名。\n' "$system" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: 为完整验证腾出远端 Runner 空间
+        if: needs.build-cache.result == 'success' && (vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures))
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+
+      - name: 完整验证两个系统闭包
+        if: needs.build-cache.result == 'success' && (vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures))
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'nixcache-closure-*' --dir "$RUNNER_TEMP/closures"
+          export NIXCACHE_PROXY_UPSTREAM=https://cache.nixos.org
+          for system in aarch64-darwin x86_64-linux; do
+            export NIXCACHE_SYSTEM="$system"
+            export NIXCACHE_CLOSURE_FILE="$RUNNER_TEMP/closures/nixcache-closure-$system/closure-$system.json"
+            export NIXCACHE_VERIFIED_STORE="file://$RUNNER_TEMP/verified-closure-$system?compression=zstd&compression-level=1"
+            bash nix-cache/proxy-session.sh run bash nix-cache/download-closure.sh
+            printf '%s：直读 GHCR 的完整闭包内容、引用和签名均通过验证。\n' "$system" >> "$GITHUB_STEP_SUMMARY"
+            rm -rf "$RUNNER_TEMP/verified-closure-$system"
+          done
+
+  report-cache:
+    name: GHCR 上传量与存储占用报告
+    needs: [validate-runtime, build-cache, publish-index]
+    if: always() && !cancelled() && needs.validate-runtime.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - name: 准备统计路径
+        run: |
+          {
+            printf 'NIXCACHE_JOBS_FILE=%s/nixcache-jobs.json\n' "$RUNNER_TEMP"
+            printf 'NIXCACHE_UPLOADS_DIR=%s/upload-metrics\n' "$RUNNER_TEMP"
+            printf 'NIXCACHE_REPORT_FILE=%s/ghcr-storage-report.json\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+      - name: 收集整个运行各次尝试的上传计量
+        continue-on-error: true
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" \
+            | jq '[.[].jobs[]]' > "$NIXCACHE_JOBS_FILE"
+          bash nix-cache/collect-upload-metrics.sh
+      - name: 在 Summary 展示实际上传量和 GHCR 可核算占用
+        # 不完整统计明确告警，但不会把缓存发布本身判定为失败。
+        continue-on-error: true
+        run: node nix-cache/cache-size.mjs
+      - name: 保存可复核的存储统计
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ghcr-storage-report-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ghcr-storage-report.json
+          retention-days: 7
+          if-no-files-found: warn

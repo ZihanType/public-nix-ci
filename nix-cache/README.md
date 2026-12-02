@@ -1,0 +1,156 @@
+# 私有 Nix 二进制缓存
+
+为私有 `ZihanType/nix-configs` 提供双平台构建、可信缓存发布和受控读取。缓存保存于私有 GHCR 包；CI 在 Runner 内直接读取 GHCR，客户端通过统一认证 Worker 读取。
+
+## 长期需求与验收条件
+
+| 编号 | 需求 | 验收条件 |
+| --- | --- | --- |
+| NC-01 | 构建两个平台 | Avalon 在 `macos-26` 上构建 `aarch64-darwin`，work-ubuntu 使用 `x86_64-linux`；支持私有仓库触发、定时预热和手动运行 |
+| NC-02 | 保持缓存私有 | 上传前确认目标包是 `private`；客户端读取必须认证；秘密不写入本公共仓库 |
+| NC-03 | 保留运行时与构建时依赖 | 从系统 derivation 用 `--requisites --include-outputs` 展开已存在的源码、构建工具及其依赖；仅跳过官方缓存路径，其他来源可重新签名并上传 |
+| NC-04 | 验证内容可信 | 检查 NAR 散列、真实未压缩大小、引用及专用 Ed25519 签名；下载要求至少一个可信签名 |
+| NC-05 | 完整上传后发布 | 待上传数、成功数和回执条目数一致；探针存在；两个平台均成功后才统一发布生产索引 |
+| NC-06 | 防止索引相互覆盖 | 各平台独立回执；所有生产索引写入使用同一个串行发布锁，多个发布任务排队等待 |
+| NC-07 | CI 不消耗线上 Worker 配额 | 构建、发布验证和完整闭包验收只经 Runner 内回环代理读取 GHCR；只向固定官方缓存回源 |
+| NC-08 | 提供统一客户端入口 | 认证网关通过内部服务查找两个平台；内部地址不公开，故障保持为错误，仅两平台均缺失时回退官方缓存 |
+| NC-09 | 控制线上读取成本 | KV 读写关闭，元数据可从 GHCR 回源；NAR 由原生字节流转发，避免逐块进入 Wasm |
+| NC-10 | 支持大文件续传 | 保留 Range、If-Range、HTTP 206 和 Content-Range；流式转发，不整份载入内存；跨域跳转不携带私有凭据 |
+| NC-11 | 有限恢复临时错误 | 读取临时错误最多额外重试两次；上传最多执行三次并检查回执；权限及确定性错误停止，已开始的流不整段重放 |
+| NC-12 | 线上验收保持小规模 | 每平台只使用无依赖、压缩前后均不超过 64KiB 的探针；固定六次认证及元数据请求，下载仅尝试一次 |
+| NC-13 | 保留长期回归 | 覆盖认证、双平台路由、构建依赖捕获、签名与大小、统计去重、范围读取、会话清理、临时错误恢复、上传完整性和访问边界 |
+| NC-14 | 复用工具构建结果 | 直接使用 fork 的预编译工具及 Worker 核心；精确缓存 Worker 最终部署包；Nix store 不使用 Actions Cache |
+| NC-15 | 报告上传量和存储占用 | Run Summary 顶部显示实际上传量与 GHCR 可核算占用，列出分类、公式及饼图；按实际保存格式计量、全包去重，KB/MB/GB 按 1024 进位，未知项单独注明 |
+| NC-16 | 按 3 天成功发布时间保留 | 重复发布刷新私有闭包和构建依赖；下载不续期，没有永久根；独立账本避免纯续期重写分片 |
+| NC-17 | 安全回收 NAR | 所有平台均无保留引用后才删除受控包版本；先移除索引，失败和批次余量下次继续；不承诺立即释放物理空间 |
+
+旧个人 Cachix 已清空，私有 GHCR 迁移及两个系统的完整闭包验收已完成。日常流程不再读写旧个人 Cachix；其他已配置的第三方缓存仍可补充依赖。一次性迁移、历史元数据修复和独立临时诊断入口已退役。
+
+## 日常流程
+
+1. [build-nix-cache.yml](../.github/workflows/build-nix-cache.yml) 先验证读取与发布边界，再为两个平台安装 fork 的固定发行版工具，不在本仓库编译 Rust。
+2. Runner 安装 OCI 工具，启动回环读取代理并等待就绪，再为后续 Nix 命令启用该缓存。
+3. 从私有仓库构建系统。定时预热和手动 `prewarm=true` 会临时更新 `flake.lock`，不提交该更新。
+4. 保存系统构建记录，创建包含运行编号和平台的小型验收探针；分别记录运行时闭包及已实现的构建依赖元数据。
+5. 按完整候选集合签名并上传，保存构建回执；数量、内容、引用及签名检查全部通过后结束构建。
+6. 发布节点收集两个平台的回执，在 `nixcache-production-index` 并发组内用 `promote --track-uploads` 原子更新生产索引和时间账本。定时或手动运行随后用 GC Action 传入 `retention-days: '3'`，再下载两个平台探针并验签。
+7. 构建和发布结束后，独立只读任务汇总各次运行尝试的上传计量，扫描当前与历史版本，在 Run Summary 展示大小和可核算项饼图；构建或发布失败时仍可生成报告。
+8. 启用 `verify_closures` 或仓库变量 `NIXCACHE_VERIFY_FULL_CLOSURE=true` 时，从全新文件缓存下载两个系统的完整闭包，逐项核对内容与引用，再验证可信签名。
+
+GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下管理 `nix-cache` package。构建和发布需要 `packages: write`，跨任务收集回执需要 `actions: read`；不得由公共 CI 自动初始化公开包作为替代。
+
+## 工作流入口
+
+缓存功能只保留以下两个工作流。完整闭包验收位于构建流程内，线上小探针验收位于部署流程内。
+
+| 入口 | 用途 | 触发方式 |
+| --- | --- | --- |
+| [build-nix-cache.yml](../.github/workflows/build-nix-cache.yml) | 双平台构建、签名上传、索引发布及按需完整验收 | 私有仓库 dispatch、每四小时定时预热、手动 |
+| [deploy-nix-cache-worker.yml](../.github/workflows/deploy-nix-cache-worker.yml) | Worker 打包、本地 Wasm 回归、按需部署及部署后的线上小探针验收 | 手动；默认只打包，`deploy=true` 才部署并验收 |
+
+其他软件更新工作流与 Nix 缓存流程独立维护。
+
+## 读取路径与访问边界
+
+| 调用方 | 路径 | 线上 Worker 访问 |
+| --- | --- | --- |
+| CI 构建和发布后验证 | 回环代理 → 私有 GHCR | 无 |
+| 完整闭包验收 | 回环代理 → GHCR，官方依赖回源 `cache.nixos.org` | 无 |
+| Worker 打包和 KV 开关回归 | Runner 本地 Wrangler → GHCR | 无 |
+| 用户客户端 | 统一认证网关 → 平台内部服务 → GHCR | 有 |
+| 线上小探针验收 | 统一认证网关 | 有限访问，失败即停 |
+
+`proxy-session.sh` 负责代理启动、就绪检查和清理。`run` 命令会话保留既有 Nix 配置，并将连接等待预算设为 120 秒，避免完整闭包的元数据请求排队耗尽默认 15 秒时限；并发上限和空闲超时保持原配置。元数据代理仅监听 `127.0.0.1:37516`，`ci-reader.mjs` 在 `127.0.0.1:37515` 接收 Nix 请求：元数据和会话注册交给原生代理，NAR 使用共享的原生范围读取实现直接访问 GHCR。`download-closure.sh` 只接受固定回环来源和文件缓存目标。
+
+完整验收在一次性远端 Runner 上执行，先清理预装的大工具链以提供空间；验证文件缓存使用 zstd，两个平台顺序验收并及时释放数据。本机不下载 NAR 或执行系统构建。
+
+客户端认证、部署权限和凭据轮换见 [WORKER.md](./WORKER.md)。
+
+## CI 缓存优先级与测速
+
+日常构建按缓存的 Priority 选择来源，数值越小越优先；配置中的排列顺序不代表优先级。当前未显式覆盖缓存自报值：Numtide 为 30，Runner 内 GHCR 代理为 40。完整闭包验收则显式指定回环代理，不受日常构建的来源选择影响。
+
+2026-12-03 的[远端对照测速](https://github.com/ZihanType/public-nix-ci/actions/runs/47044878500)在每个平台选择 6 个两边都有、NAR 散列与大小一致的产物，交替测 5 轮，并发 4 项。下表的预热结果取后 4 轮中位数，包含元数据查询、压缩 NAR 传输和解压校验：
+
+| Runner | 未压缩样本量 | GHCR 首次 / 预热 | Numtide 首次 / 预热 |
+| --- | --- | --- | --- |
+| Ubuntu 22.04 x86_64 | 113.1MiB | 2.80s / 1.28s | 1.58s / 1.06s |
+| macOS 26 ARM64 | 111.5MiB | 3.12s / 0.98s | 0.82s / 0.57s |
+
+本次共同样本由 Numtide 更快，因此保留现有优先级。这里的首次读取仅指本地代理冷启动，无法清空远端 CDN 缓存；结果不包含落盘安装和系统构建，不能推算完整构建的加速比例。GHCR 保存运行时闭包、已实现的构建依赖及私有、自建产物，不作为全部第三方缓存的完整镜像。
+
+## 构建依赖、缓存大小与保留时间
+
+Runner 启用 `keep-derivations` 和 `keep-outputs`，在本次上传前保留构建图与已存在的输出。`prepare-capture.mjs` 从本次系统构建的 derivation 调用 `nix-store --query --requisites --include-outputs`，包含源码、已实现的构建工具及其运行依赖；derivation 仅用于遍历，不上传或用作缓存保留根。不会额外实现尚不存在的输出。该语义见 [Nix 查询文档](https://nix.dev/manual/nix/2.34/command-ref/nix-store/query)。
+
+这些路径写入清单后，通过工具已有的显式路径参数交给 `roots-only` 模式；不经过 out-link 的 canonicalize，保留本身为符号链接的 store 产物身份。集合已展开为完整依赖图，避免重复递归；新上传及已复用的私有路径写入回执的 `observed_paths`，成功发布时续期；构建工具无需属于系统运行时闭包，也能随本次构建依赖集合获得保留期。仅跳过带官方缓存签名的路径；已在 GHCR 的路径复用现有条目。完整系统下载验收仍按运行时闭包核对，不把编译器当成系统运行依赖。
+
+`report-cache` 任务只需 `packages: read` 和 `actions: read`，从整个运行的计量 artifact 汇总实际上传量，并由 `cache-inventory.mjs` 读取所有可枚举的活跃包版本、生产与历史索引及账本。NAR 及不解码的配置和其他对象通过 HEAD 核实保存大小，不盲用清单声明值；不下载 NAR 内容、不访问 Worker。所有内容按 digest 全局去重，相同配置、分片和跨平台 NAR 只计一次。压缩保存的对象计压缩大小，未压缩保存的对象计原始大小，不能用 NAR 解压后的大小推算占用。
+
+Run Summary 顶部显示本次实际上传量和 GHCR 可核算占用，下面列出：
+
+| 分类 | 内容 |
+| --- | --- |
+| A | 当前生产索引引用的 NAR |
+| B | 其他可读取 NAR，包括历史、待删除及尚未发布内容 |
+| C | 当前索引、账本及其清单与配置 |
+| D | 历史及其他可枚举内容与元数据 |
+
+**可核算总量 = A + B + C + D**。表格与 Mermaid 饼图只包含这些可核算项，全部使用 KB、MB、GB 等自动单位，每 1024 进位；精确机器数据保存在 `ghcr-storage-report-attempt-*` artifact 中。未被任何可读取记录引用的孤立 blob、删除后的后台保留及中断上传临时数据不可完整观测，单独说明存在未知项，不填零、不进入饼图，也不声称是全包物理占用或账单用量。
+
+fork 的 `NIXCACHE_UPLOAD_JOURNAL` 在 HTTP 客户端消费请求体时记录大小，包含 NAR、索引、账本、清单及重试；HEAD 命中复用为零，不包含 HTTP/TLS 协议开销，因而不等于存储净增量。各构建捕获尝试和发布/GC 的记录保留在 `nixcache-upload-*` artifact，跨运行重跑按尝试累加。原回执的逻辑大小不作为上传量。缺失文件、未结束请求、扫描失败或版本在扫描期间变化时显示“不完整”，不冒充零；报告不完整会告警，不将已完成的发布判失败。整轮取消时报告任务跳过。
+
+本分支的保留策略为 **3 天（72 小时）**：工作流调用 `ZihanType/nixcache-oci/gc@v1.2.0`，显式传入 `policy: last-uploaded` 和 `retention-days: '3'`。首次启用会为已有 NAR 建立受控清单并从本次成功发布统一计算 3 天，不重新传输 NAR。之后以成功发布的时间为准，重复发布刷新完整私有依赖闭包和本次构建依赖集合，客户端下载不刷新。没有永久保护的最新 configuration；超过 3 天未再次发布就可退出生产索引，恰好 3 天的边界仍保留。
+
+上传时间保存在独立的压缩账本，顶层索引指向其已提交摘要。纯续期只写账本与顶层指针，复用内容分片和架构清单；失败或未提交的发布不续期。GC 与 promote 共用 `nixcache-production-index` 串行锁；发布锁使用 `queue: max` 保留多个等待任务，避免默认单等待位被后续任务替换。构建与上传仍可并行；新运行只自动取消同分组的旧构建阶段，已进入发布或 GC 的任务继续完成，不访问 Worker、KV、D1。所有写入端须一起升级，不能在启用后继续混用旧发布版本。
+
+定时每四小时及手动运行执行 GC；GC 位于发布节点，等待两个平台结束，排队或长构建会推迟执行，整轮取消时跳过。私有仓库 dispatch 只续期，避免每次提交都消耗删除 API 配额。定时或手动构建失败时，维护节点仍可按既有账本清理，缺失或损坏的账本直接报错停止。每次默认最多删除 100 个受控 NAR 版本，删除间隔 1 秒；先移除过期条目，再删除所有平台均不再引用的 NAR，最后提交删除检查点。共享 NAR 和带额外 tag 的版本不会误删，失败或批次上限留下的记录下次继续处理。失败发布的受控孤立 NAR 也须超过 3 天才可回收。
+
+GHCR 包版本删除成功也不代表底层空间立即释放，服务端不可观测占用由 GHCR 处理。Actions 中闭包、计量及统计 artifact 保留 7 天、回执保留 1 天，独立于此缓存策略。此策略在合入主分支并完成首次发布后对生产生效。上线前已通过[生产包权限验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47074714996)：本工作流的 `GITHUB_TOKEN` 成功创建并删除只引用空配置的探测版本，没有修改生产索引或 NAR。
+
+GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/concepts/product-billing/github-packages)，这不等于永久服务承诺。GitHub 文档中的[删除后 30 天可恢复](https://docs.github.com/en/packages/learn-github-packages/deleting-and-restoring-a-package)是恢复窗口，不是缓存保留期。构建依赖与运行时产物采用同一 3 天规则，物理删除逐批完成。
+
+## 工具发行与职责边界
+
+OCI 安装 Action 使用完整发行标签 `ZihanType/nixcache-oci/install@v1.2.0`。安装器读取同一标签的二进制清单，校验并安装 builder 和 proxy；本仓库不再编译或发布工具，也不维护上游源码补丁。版本更新由 Dependabot 检查，其他第三方 Action 使用大版本标签。
+
+签名筛选、真实 NAR 大小、KV 开关与分片完整性、OCI 元数据有限重试及对应 Rust 回归测试都在 [fork](https://github.com/ZihanType/nixcache-oci) 中维护。Worker 通过同一发行版的 `worker` Action 下载和校验通用核心，本仓库负责私有认证、原生 NAR 流、双平台路由及部署。
+
+- `receipt-metadata.mjs` 只校验回执；要求 `upload_complete: true`，大小、散列、引用、签名或续期集合错误均拒绝发布。
+- `capture-session.sh` 以回执判断上传成功，处理部分上传失败却返回 0 的情况；最多执行三次，退避 2、4 秒，并清理旧回执及临时签名密钥。
+- `validate-runtime` 在远端执行消费者回归；发布节点在安装 Nix 后另行验证真实元数据排队与会话清理。
+
+本次发行与保留策略已经通过以下验收：
+
+- [fork v1.1.0 完整 CI](https://github.com/ZihanType/nixcache-oci/actions/runs/47081830344)：269 项 Rust 测试、Clippy、三个平台工具构建、Nix/VM/Wasm/Loom 及真实 GHCR 生命周期回归；7 个发行资产与清单散列一致。
+- [消费端 3 天验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47084328383)：46 项 Node 回归通过；三个过期条目退出索引，两个无引用 NAR 版本分两轮删除；不同平台、不同路径共享的 NAR 仍可读取并验签，纯续期不重写内容分片。
+- [Worker 打包验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47084337453)：使用 v1.1.0 核心验证本地包装层，保持 `deploy=false`，没有部署线上 Worker。
+- [生产包只读占用验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47093663593)：枚举 43 个版本、核实 3021 个生产 NAR，并统计当前和历史元数据；全包按实际保存大小去重，生成分类、公式和饼图，不访问 Worker。
+- [实际上传与占用分类验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47094812630)：50 项 Node 回归、首次上传计量、完全复用零上传、尚未发布 NAR 分类及修正后的保留生命周期回归通过；合成包已清理。
+- [最终统计回归](https://github.com/ZihanType/public-nix-ci/actions/runs/47095320380)：51 项 Node 测试、ShellCheck 与最终扫描顺序的生产只读核算全部通过。
+- [计量产物收集验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47096622458)：51 项 Node 测试及上传脚本 ShellCheck 通过；用真实 GitHub API 验证单个 artifact 也按来源目录完整提取。
+- [实际保存大小回归](https://github.com/ZihanType/public-nix-ci/actions/runs/47098063513)：52 项 Node 测试通过，包括配置及其他对象的 HEAD 大小核实、错误声明修正；artifact 收集与 ShellCheck 继续通过。
+- [fork v1.2.0 完整发行门禁](https://github.com/ZihanType/nixcache-oci/actions/runs/47095879702)：273 项 Rust 测试和全部质量门禁通过，三个平台工具与 Worker 核心均已发布，七份资产的服务端摘要与发行清单一致。
+- [稳定 v1.2.0 消费验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47100264790)：原生安装器、工具执行、Worker 核心组装及本地运行时打包检查通过；保持 `deploy=false`，没有线上部署和线上 Worker 探针。
+
+## 配置与运维
+
+| 配置 | 来源 | 用途 |
+| --- | --- | --- |
+| `PRIVATE_REPO_ACCESS_TOKEN` | GitHub Secret | 检出私有系统配置仓库 |
+| `NIX_SIGNING_KEY` | GitHub Secret | 为发布内容签名，私钥不进入 Git |
+| `NIXCACHE_PUBLIC_KEY` | 工作流配置 | 验证内容及签名身份 |
+| `GITHUB_TOKEN` | 单次工作流凭据 | CI 读取或写入私有 GHCR |
+| `NIXCACHE_VERIFY_FULL_CLOSURE` | 仓库 Variable | 为日常发布启用完整闭包验收 |
+
+Worker 专用凭据在 [WORKER.md](./WORKER.md) 单独说明。客户端 Basic 口令不等同于 GHCR 令牌；签名公钥只证明内容可信，不能替代读取认证。
+
+需要重新验收时，从当前分支的新工作流版本新建运行。历史运行的“重新运行”会继续使用旧版本，可能重新执行已退役的流程。
+
+macOS 系统构建固定使用 `macos-26`，目标为 `aarch64-darwin`；Runner 不可用时等待排队，不切换其他 macOS 版本。需要完整闭包验收时，手动运行构建工作流并启用 `verify_closures`；不再维护独立的完整闭包验收入口。
+
+## 验证与文档
+
+Node 回归在 Runner 执行；本机只做 Shell 语法检查和 actionlint。Node 测试使用假服务或小型内存数据，不构建系统、不下载真实 NAR；构建依赖回归在安装 Nix 的 Runner 上额外构建几个字节的无外部依赖产物，确认只在构建时使用的工具仍被捕获。连接排队回归在安装了 Nix 的 Runner 上查询假元数据；没有 Nix 的任务会跳过该项，发布任务安装 Nix 后会执行它。Rust 检查由 fork 维护；本仓库在远端验证真实 Wasm、部署打包和完整闭包。
+
+术语见 [GLOSSARY.md](./GLOSSARY.md)，关键取舍见 [ADR](./docs/adr/)。

@@ -4,7 +4,7 @@ This repository runs public CI work used by private Nix configurations.
 
 ## CI features
 
-- [Nix cache orchestration](./.github/workflows/build-nix-cache.yml) builds and tests selected configurations from the private `ZihanType/nix-configs` repository.
+- [私有 Nix 二进制缓存](./nix-cache/README.md)：构建私有系统配置，将签名产物发布到私有 GHCR，并提供 CI 直读及统一认证网关。缓存仅有两个工作流入口：[系统构建与缓存发布](./.github/workflows/build-nix-cache.yml)、[读取网关打包与部署](./.github/workflows/deploy-nix-cache-worker.yml)。
 - [Chromium extension update component](./update-chromium-extensions/README.md) resolves extension sources into immutable CRX artifacts and a generated lock.
 - [微信 Linux 安装包镜像](./update-wechat/README.md)每天归档两个架构的 AppImage，并生成包含版本、固定下载地址和 SHA-256 的发布索引。
 - [Snipaste macOS 和 Linux 安装包镜像](./update-snipaste/README.md)每天归档 Universal DMG 和 x86_64 AppImage，并生成包含 version、url 和 hash 的发布索引。
