@@ -17,13 +17,18 @@ test('跳过内容不产生上传事件，重复请求分别累计，部分记�
   assert.equal(summarizeJournal('').complete, false);
 });
 
-test('Summary 展示守恒公式和可核算饼图，未知项不填零、不混入图中', () => {
+test('Summary 保留大小表格，注意事项置底小字引用，不显示饼图或计算公式', () => {
   const report = { repository:'fixture/cache', measuredAt:'2026-12-03T00:00:00Z', inventory:{ totalBytes:3072, complete:true, issues:[], categories:[{id:'A',label:'当前 NAR',bytes:2048,objects:1},{id:'B',label:'待处理 NAR',bytes:1024,objects:1}] }, uploads:{ bytes:1024,complete:true,issues:[],sources:[{label:'Avalon',bytes:1024,complete:true}] } };
   const summary = renderReport(report);
-  assert.match(summary, /可核算总量 = A \+ B = 3\.00 KB/);
-  assert.match(summary, /```mermaid\npie/);
-  assert.match(summary, /存在不可观测占用/);
-  assert.doesNotMatch(summary.split('```mermaid')[1].split('```')[0], /"未知/);
+  assert.match(summary, /GHCR 可核算占用¹²/);
+  assert.match(summary, /\*\*3\.00 KB\*\*/);
+  assert.match(summary, /当前 NAR\|2\.00 KB/);
+  assert.match(summary, /待处理 NAR\|1\.00 KB/);
+  assert.doesNotMatch(summary, /mermaid|pie|可核算总量 =|A \+ B/);
+  assert.equal((summary.match(/<sub>/g) ?? []).length, 3);
+  assert.ok(summary.indexOf('<sub>¹ 存在不可观测占用') > summary.indexOf('|Avalon|'));
+  assert.match(summary, /<sub>² 所有对象按内容摘要在整个包内去重/);
+  assert.match(summary, /<sub>³ 上传量记录 HTTP 客户端实际消费的请求体/);
   assert.doesNotMatch(summary, /字节|GiB|未压缩 NAR/);
   assert.throws(() => renderReport({ ...report, inventory:{...report.inventory,totalBytes:1} }), /分类之和/);
 });

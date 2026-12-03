@@ -31,7 +31,7 @@ export function expectedUploadSources(jobs) {
 
 export function readUploadSources(directory, expected) {
   const sources = [], issues = [];
-  const names = existsSync(directory) ? readdirSync(directory).filter(name => /^nixcache-upload-(build-[a-z0-9-]+|publish)-attempt-\d+$/.test(name)) : [];
+  const names = existsSync(directory) ? readdirSync(directory).filter(name => /^nixcache-upload-(build-[a-z0-9_-]+|publish)-attempt-\d+$/.test(name)) : [];
   const all = new Map(expected.map(source => [source.key, source]));
   for (const key of names) if (!all.has(key)) all.set(key, {key, label:key});
   for (const {key, label} of all.values()) {
@@ -70,6 +70,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const summary = renderReport(report);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
   if (process.env.NIXCACHE_REPORT_FILE) writeFileSync(process.env.NIXCACHE_REPORT_FILE, JSON.stringify(report, null, 2) + '\n', {mode:0o600});
-  console.log(`本次实际上传请求体：${uploads.complete ? '' : '至少 '}${formatSize(uploads.bytes)}；GHCR 可核算占用：${formatSize(inventory.totalBytes)}。完整分类和饼图见运行 Summary，存在不可观测占用。`);
+  console.log(`本次实际上传请求体：${uploads.complete ? '' : '至少 '}${formatSize(uploads.bytes)}；GHCR 可核算占用：${formatSize(inventory.totalBytes)}。分类及上传明细见运行 Summary，存在不可观测占用。`);
   if (!inventory.complete || !uploads.complete) { console.log('::warning::本次统计不完整，详见 Summary。'); process.exitCode = 1; }
 }

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { zstdCompressSync } from 'node:zlib';
 import { createInventoryClient, scanInventory } from '../cache-inventory.mjs';
 import { expectedUploadSources, readUploadSources } from '../cache-size.mjs';
@@ -113,4 +115,46 @@ test('上传跨重跑尝试累加，已执行却丢失计量的阶段标记不�
     assert.equal(report.bytes, 2048); assert.equal(report.complete, false);
     assert.match(report.issues[0], /缺少计量/);
   } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+
+// 实际调用下载脚本再解析产物，覆盖含下划线的 x86_64-linux 来源。
+test('下载和汇总均包含两个平台及发布计量，不遗漏 x86_64-linux', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'collect-uploads-'));
+  try {
+    const bin = join(directory, 'bin'), uploads = join(directory, 'uploads');
+    mkdirSync(bin);
+    const fake = join(bin, 'gh');
+    writeFileSync(fake, `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path');
+const names = ['nixcache-upload-build-aarch64-darwin-attempt-1','nixcache-upload-build-x86_64-linux-attempt-1','nixcache-upload-publish-attempt-1'];
+const args = process.argv.slice(2);
+if (args[0] === 'api') {
+  console.log(JSON.stringify([{artifacts:names.map(name=>({name}))}]));
+} else {
+  const name = args[args.indexOf('--name')+1], dir = args[args.indexOf('--dir')+1];
+  if (!names.includes(name)) process.exit(1);
+  fs.mkdirSync(dir,{recursive:true});
+  const journal = [{event:'journal',version:1},{event:'begin',id:'one'},{event:'end',id:'one',body_bytes:624}];
+  fs.writeFileSync(path.join(dir,'capture-1.jsonl'),journal.map(row=>JSON.stringify(row)).join('\\n')+'\\n');
+}
+`);
+    chmodSync(fake, 0o755);
+    const result = spawnSync('bash', [fileURLToPath(new URL('../collect-upload-metrics.sh', import.meta.url))], {
+      env: {...process.env, PATH:bin+':'+process.env.PATH, GITHUB_REPOSITORY:'fixture/cache', GITHUB_RUN_ID:'123', NIXCACHE_UPLOADS_DIR:uploads}, encoding:'utf8',
+    });
+    assert.equal(result.status,0,result.stderr);
+    const expected = expectedUploadSources([
+      ...['Build Avalon','Build work-ubuntu'].map(name=>({name,run_attempt:1,steps:[{name:'上传运行时及构建依赖并生成回执',conclusion:'success'}]})),
+      {name:'发布、回收并验证 OCI 缓存索引',run_attempt:1,steps:[{name:'统一发布生产索引',conclusion:'success'}]},
+    ]);
+    const report = readUploadSources(uploads,expected);
+    assert.equal(report.complete,true,report.issues.join(';'));
+    assert.equal(report.bytes,624*3);
+    assert.equal(report.sources.length,3);
+    // 即使任务列表未返回该来源，目录发现也不能遗漏 Linux 记录。
+    const discovered = readUploadSources(uploads,[]);
+    assert.equal(discovered.sources.length,3);
+    assert.equal(discovered.bytes,report.bytes);
+  } finally {rmSync(directory,{recursive:true,force:true});}
 });

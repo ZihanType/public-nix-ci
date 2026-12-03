@@ -47,29 +47,17 @@ export function renderReport(report) {
   const parts = inventory.categories;
   assert.equal(parts.reduce((sum, part) => sum + part.bytes, 0), inventory.totalBytes, '分类之和必须等于可核算总量');
   const incomplete = !inventory.complete || !uploads.complete;
-  let out = '# 📦 GHCR 缓存占用报告\n\n';
-  out += `|本次实际上传请求体${uploads.complete ? '' : '（统计不完整）'}|GHCR 可核算占用${inventory.complete ? '' : '（扫描不完整）'}|\n|---:|---:|\n`;
+  let out = '## GHCR 上传量与存储占用\n\n';
+  out += `|本次实际上传³${uploads.complete ? '' : '（不完整）'}|GHCR 可核算占用¹²${inventory.complete ? '' : '（不完整）'}|\n|---:|---:|\n`;
   out += `|**${uploads.complete ? '' : '至少 '}${formatSize(uploads.bytes)}**|**${formatSize(inventory.totalBytes)}**|\n\n`;
-  out += `统计对象：\`${escape(report.repository)}/nix-cache\`；统计时间：${escape(report.measuredAt)}。\n\n`;
-  out += '> **存在不可观测占用。** 未被任何可读取元数据引用的孤立 blob、删除后的后台保留及中断上传临时数据没有完整接口；不计入下列总量和饼图，也不视为 0。\n\n';
-  if (incomplete) out += `> **本次统计不完整：** ${[...new Set([...inventory.issues, ...uploads.issues])].map(escape).join('；')}。\n\n`;
-  out += '|分类|内容|对象数|实际存储大小|占可核算总量|\n|---|---|---:|---:|---:|\n';
-  for (const part of parts) {
-    const percent = inventory.totalBytes ? part.bytes / inventory.totalBytes * 100 : 0;
-    out += `|${part.id}|${escape(part.label)}|${part.objects}|${formatSize(part.bytes)}|${percent > 0 && percent < 0.01 ? '<0.01' : percent.toFixed(2)}%|\n`;
-  }
-  out += `\n**可核算总量 = ${parts.map(part => part.id).join(' + ')} = ${formatSize(inventory.totalBytes)}**\n\n`;
-  if (inventory.totalBytes > 0) {
-    out += '```mermaid\npie\n  title GHCR 可核算占用（不含未知项）\n';
-    for (const part of parts.filter(part => part.bytes > 0)) {
-      // 图中比例以 KB 数值计算；标签使用自动单位，不向读者暴露原始字节计数。
-      out += `  ${JSON.stringify(`${part.id} ${part.label}（${formatSize(part.bytes)}）`)} : ${(part.bytes / 1024).toFixed(6)}\n`;
-    }
-    out += '```\n\n';
-  }
-  out += '所有对象按内容摘要在整个包内去重，仅归入一个分类。对象以压缩格式保存时计压缩后的大小，以未压缩格式保存时计原始大小，不用解压后的推算值。KB、MB、GB 均按 1024 进位，显示值经过舍入。\n\n';
-  out += '## 本次上传明细\n\n|来源|实际上传请求体|计量状态|\n|---|---:|---|\n';
-  for (const source of uploads.sources) out += `|${escape(source.label)}|${source.complete ? '' : '至少 '}${formatSize(source.bytes)}|${source.complete ? '完整' : '不完整'}|\n`;
-  out += '\n上传量记录发送到 HTTP 客户端的请求体，包含重试发送，不包含 HTTP/TLS 协议开销；跳过已有内容不计入。统计覆盖本运行已取得计量记录的构建、发布和 GC 步骤，包括重跑尝试。上传量不是 GHCR 净增量。\n';
+  if (incomplete) out += `> ⚠️ **统计不完整：** ${[...new Set([...inventory.issues, ...uploads.issues])].map(escape).join('；')}。\n\n`;
+  out += '|存储内容²|实际占用|\n|---|---:|\n';
+  for (const part of parts) out += `|${escape(part.label)}|${formatSize(part.bytes)}|\n`;
+  out += '\n|上传来源³|本次上传|\n|---|---:|\n';
+  for (const source of uploads.sources) out += `|${escape(source.label)}|${source.complete ? '' : '至少 '}${formatSize(source.bytes)}${source.complete ? '' : '（不完整）'}|\n`;
+  // 主体只引用编号，固定注意事项置底并使用 GitHub 支持的小字标签。
+  out += '\n<sub>¹ 存在不可观测占用：无可读取记录引用的孤立 blob、删除后的后台保留及中断上传临时数据无法完整核算，未计入上述占用，也不视为零。</sub>\n\n';
+  out += '<sub>² 所有对象按内容摘要在整个包内去重，按 GHCR 实际保存格式计量；KB、MB、GB 按 1024 进位。</sub>\n\n';
+  out += '<sub>³ 上传量记录 HTTP 客户端实际消费的请求体，包含失败重试，不含 HTTP/TLS 开销，不等于存储净增量；覆盖本轮已取得记录的各次运行尝试。</sub>\n';
   return out;
 }
