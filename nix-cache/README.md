@@ -62,7 +62,7 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 | 用户客户端 | 统一认证网关 → 平台内部服务 → GHCR | 有 |
 | 线上小探针验收 | 统一认证网关 | 有限访问，失败即停 |
 
-`proxy-session.sh` 负责代理启动、就绪检查和清理。`run` 命令会话保留既有 Nix 配置，并将连接等待预算设为 120 秒，避免完整闭包的元数据请求排队耗尽默认 15 秒时限；并发上限和空闲超时保持原配置。元数据代理仅监听 `127.0.0.1:37516`，`ci-reader.mjs` 在 `127.0.0.1:37515` 接收 Nix 请求：元数据和会话注册交给原生代理，NAR 使用共享的原生范围读取实现直接访问 GHCR。`download-closure.sh` 只接受固定回环来源和文件缓存目标。
+`proxy-session.sh` 负责代理启动、就绪检查和清理。普通构建启用缓存时和 `run` 命令会话均保留既有 Nix 配置，将连接等待预算设为 120 秒，避免构建及完整闭包的元数据请求排队耗尽默认 15 秒时限；并发上限和空闲超时保持原配置。元数据代理仅监听 `127.0.0.1:37516`，`ci-reader.mjs` 在 `127.0.0.1:37515` 接收 Nix 请求：元数据和会话注册交给原生代理，NAR 使用共享的原生范围读取实现直接访问 GHCR。`download-closure.sh` 只接受固定回环来源和文件缓存目标。
 
 完整验收在一次性远端 Runner 上执行，先清理预装的大工具链以提供空间；验证文件缓存使用 zstd，两个平台顺序验收并及时释放数据。本机不下载 NAR 或执行系统构建。
 
@@ -172,3 +172,5 @@ Node 回归在 Runner 执行；本机只做 Shell 语法检查和 actionlint。N
 - [fork v1.2.1 完整发行门禁](https://github.com/ZihanType/nixcache-oci/actions/runs/47167262192)：Rust、Clippy、三个平台工具、Wasm/Loom、Nix/VM 和真实 GHCR 生命周期验证全部通过；七份发行资产的服务端 SHA-256 与清单一致。稳定标签指向包含完整清单的提交，源码为 `ecd2da2`。
 
 - [fork v1.3.0 完整发行门禁](https://github.com/ZihanType/nixcache-oci/actions/runs/47188201267)：三个平台工具、Worker、Rust、Clippy、Wasm/Loom、Nix/VM 及真实 GHCR 生命周期验证通过；覆盖跨进程及复制目录后的元数据复用、损坏回源、实时删除确认和阶段计时。七份发行资产的服务端 SHA-256 与完整清单一致，源码为 `4a3effe`。
+
+- 普通构建元数据排队回归：[修复前](https://github.com/ZihanType/public-nix-ci/actions/runs/47192592466)在同一内存假服务下复现超时，[修复后](https://github.com/ZihanType/public-nix-ci/actions/runs/47193009102) 7 项测试全部通过；普通构建与 `run` 会话均可完成 51 条真实 Nix 元数据查询，不读取 NAR。

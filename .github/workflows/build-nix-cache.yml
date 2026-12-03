@@ -125,6 +125,8 @@ jobs:
             printf 'NIX_CONFIG<<NIXCACHE_CI_CONFIG\n'
             printf '%s\n' "${NIX_CONFIG:-}"
             printf 'extra-substituters = http://127.0.0.1:37515\n'
+            # 与 run 会话一致，允许大量元数据查询在连接队列中等待两分钟。
+            printf 'connect-timeout = 120\n'
             printf 'NIXCACHE_CI_CONFIG\n'
           } >> "$GITHUB_ENV"
 

@@ -1,7 +1,7 @@
 // 本地只启动内存中的回环假服务，不下载 NAR、不运行真实代理或构建软件。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -69,13 +69,33 @@ test('完整闭包下载拒绝线上 Worker 地址', () => {
 
 // 使用真实 Nix 递归查询假元数据；只写临时元数据缓存，服务拒绝全部 NAR 请求。
 // 50 个依赖、4 个连接和每条 200ms 的延迟可稳定触发排队超过 1 秒的连接超时。
-test('代理会话允许递归元数据在连接队列中等待', { skip: spawnSync('nix', ['--version']).status !== 0 }, () => {
-  const context = fixture({ metadata: true });
-  context.env.XDG_CACHE_HOME = join(context.directory, 'cache');
-  context.env.NIX_CONFIG = (context.env.NIX_CONFIG || '') + '\nexperimental-features = nix-command\nconnect-timeout = 1\nhttp-connections = 4\ndownload-attempts = 1';
-  try {
-    const result = context.invoke('run', 'nix', 'path-info', '--recursive', '--store', 'http://127.0.0.1:37515', '/nix/store/' + 'a'.repeat(32) + '-root');
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim().split('\n').length, 51);
-  } finally { context.close(); }
-});
+for (const mode of ['run', 'workflow']) {
+  test(`${mode === 'run' ? '代理会话' : '构建工作流'}允许递归元数据在连接队列中等待`, { skip: spawnSync('nix', ['--version']).status !== 0 }, () => {
+    const context = fixture({ metadata: true });
+    context.env.XDG_CACHE_HOME = join(context.directory, 'cache');
+    context.env.NIX_CONFIG = (context.env.NIX_CONFIG || '') + '\nexperimental-features = nix-command\nconnect-timeout = 1\nhttp-connections = 4\ndownload-attempts = 1';
+    try {
+      const args = ['path-info', '--recursive', '--store', 'http://127.0.0.1:37515', '/nix/store/' + 'a'.repeat(32) + '-root'];
+      let result;
+      if (mode === 'run') {
+        result = context.invoke('run', 'nix', ...args);
+      } else {
+        // 使用工作流真实写入的配置启动普通 Nix 命令，覆盖跨 step 的构建调用方式。
+        const started = context.invoke('start');
+        assert.equal(started.status, 0, started.stderr);
+        const workflow = readFileSync(new URL('../../.github/workflows/build-nix-cache.yml', import.meta.url), 'utf8');
+        const block = workflow.slice(workflow.indexOf('      - name: 启用已就绪的 GHCR 缓存')).split('\n      - name:')[0];
+        const enable = block.split('        run: |\n')[1].split('\n').map(line => line.replace(/^          /, '')).join('\n');
+        const output = join(context.directory, 'github-env');
+        const enabled = spawnSync('bash', ['-c', enable], { env: { ...context.env, GITHUB_ENV: output }, encoding: 'utf8' });
+        assert.equal(enabled.status, 0, enabled.stderr);
+        const lines = readFileSync(output, 'utf8').trim().split('\n');
+        const marker = lines.shift().split('<<')[1];
+        assert.equal(lines.pop(), marker);
+        result = spawnSync('nix', args, { env: { ...context.env, NIX_CONFIG: lines.join('\n') }, encoding: 'utf8', timeout: 10000 });
+      }
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim().split('\n').length, 51);
+    } finally { context.close(); }
+  });
+}

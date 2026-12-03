@@ -45,6 +45,6 @@ test('代理就绪后才把回环缓存传给后续步骤，保留既有 NIX_CON
     const lines = readFileSync(output, 'utf8').trim().split('\n');
     const marker = lines[0].split('<<')[1];
     assert.equal(lines.pop(), marker);
-    assert.deepEqual(lines.slice(1), ['max-jobs = 1', 'keep-outputs = false', 'extra-substituters = http://127.0.0.1:37515']);
+    assert.deepEqual(lines.slice(1), ['max-jobs = 1', 'keep-outputs = false', 'extra-substituters = http://127.0.0.1:37515', 'connect-timeout = 120']);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
