@@ -48,7 +48,7 @@ export function renderReport(report) {
   assert.equal(parts.reduce((sum, part) => sum + part.bytes, 0), inventory.totalBytes, '分类之和必须等于可核算总量');
   const incomplete = !inventory.complete || !uploads.complete;
   let out = '## GHCR 上传量与存储占用\n\n';
-  out += `|本次实际上传³${uploads.complete ? '' : '（不完整）'}|GHCR 可核算占用¹、²${inventory.complete ? '' : '（不完整）'}|\n|---:|---:|\n`;
+  out += `|本次实际上传³${uploads.complete ? '' : '（不完整）'}|GHCR 可核算占用<sup>1, 2</sup>${inventory.complete ? '' : '（不完整）'}|\n|---:|---:|\n`;
   out += `|**${uploads.complete ? '' : '至少 '}${formatSize(uploads.bytes)}**|**${formatSize(inventory.totalBytes)}**|\n\n`;
   if (incomplete) out += `> ⚠️ **统计不完整：** ${[...new Set([...inventory.issues, ...uploads.issues])].map(escape).join('；')}。\n\n`;
   out += '|存储内容²|实际占用|\n|---|---:|\n';
