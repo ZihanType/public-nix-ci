@@ -56,8 +56,8 @@ export function renderReport(report) {
   out += '\n|上传来源³|本次上传|\n|---|---:|\n';
   for (const source of uploads.sources) out += `|${escape(source.label)}|${source.complete ? '' : '至少 '}${formatSize(source.bytes)}${source.complete ? '' : '（不完整）'}|\n`;
   // 主体只引用编号，固定注意事项置底并使用 GitHub 支持的小字标签。
-  out += '\n<sub>¹ 存在不可观测占用：无可读取记录引用的孤立 blob、删除后的后台保留及中断上传临时数据无法完整核算，未计入上述占用，也不视为零。</sub>\n\n';
-  out += '<sub>² 所有对象按内容摘要在整个包内去重，按 GHCR 实际保存格式计量；KB、MB、GB 按 1024 进位。</sub>\n\n';
-  out += '<sub>³ 上传量记录 HTTP 客户端实际消费的请求体，包含失败重试，不含 HTTP/TLS 开销，不等于存储净增量；覆盖本轮已取得记录的各次运行尝试。</sub>\n';
+  out += '\n<sub>¹ 存在不可观测占用：无可读取记录引用的孤立 blob、删除后的后台保留及中断上传临时数据无法完整核算，未计入上述占用，也不视为零。<br>\n';
+  out += '² 所有对象按内容摘要在整个包内去重，按 GHCR 实际保存格式计量；KB、MB、GB 按 1024 进位。<br>\n';
+  out += '³ 上传量记录 HTTP 客户端实际消费的请求体，包含失败重试，不含 HTTP/TLS 开销，不等于存储净增量；覆盖本轮已取得记录的各次运行尝试。</sub>\n';
   return out;
 }
