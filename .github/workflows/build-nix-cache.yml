@@ -110,7 +110,7 @@ jobs:
             keep-outputs = true
 
       - name: 安装固定版本的 OCI 缓存工具
-        uses: ZihanType/nixcache-oci/install@v1.2.0
+        uses: ZihanType/nixcache-oci/install@v1.3.0
 
       - name: 启动 Runner 内的 GHCR 读取代理
         id: ghcr-proxy
@@ -269,7 +269,7 @@ jobs:
         run: node --test nix-cache/tests/proxy-session.test.mjs nix-cache/tests/prepare-capture.test.mjs
 
       - name: 安装固定版本的 OCI 缓存工具
-        uses: ZihanType/nixcache-oci/install@v1.2.0
+        uses: ZihanType/nixcache-oci/install@v1.3.0
 
       - name: 收集两个平台的回执
         if: needs.build-cache.result == 'success'
@@ -283,10 +283,12 @@ jobs:
               "$receipt"
           done
 
-      - name: 准备发布上传计量目录
+      - name: 准备上传计量与共享索引元数据目录
         run: |
-          mkdir -p "$RUNNER_TEMP/nixcache-uploads"
+          mkdir -p "$RUNNER_TEMP/nixcache-uploads" "$RUNNER_TEMP/nixcache-metadata"
           printf 'NIXCACHE_UPLOAD_JOURNAL=%s/nixcache-uploads/publish.jsonl\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          # promote 与 GC 位于同一 job，直接复用目录，不经 artifact 上传和下载。
+          printf 'NIXCACHE_METADATA_CACHE_DIR=%s/nixcache-metadata\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - name: 统一发布生产索引
         id: promote
@@ -298,11 +300,20 @@ jobs:
       - name: 按最近 3 天成功发布回收缓存
         id: gc
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        uses: ZihanType/nixcache-oci/gc@v1.2.0
+        uses: ZihanType/nixcache-oci/gc@v1.3.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           policy: last-uploaded
           retention-days: '3'
+
+      - name: 保存 GC 路径与归档回收明细
+        if: always() && steps.gc.outputs.report-file != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-gc-report-attempt-${{ github.run_attempt }}
+          path: ${{ steps.gc.outputs.report-file }}
+          retention-days: 7
+          if-no-files-found: error
 
       - name: 保存发布与回收的上传计量
         if: always() && (steps.promote.outcome != 'skipped' || steps.gc.outcome != 'skipped')

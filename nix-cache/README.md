@@ -22,7 +22,9 @@
 | NC-14 | 复用工具构建结果 | 直接使用 fork 的预编译工具及 Worker 核心；精确缓存 Worker 最终部署包；Nix store 不使用 Actions Cache |
 | NC-15 | 报告上传量和存储占用 | Run Summary 顶部显示实际上传量与 GHCR 可核算占用，列出分类大小和上传明细，固定注意事项置底小字显示；按实际保存格式计量、全包去重，KB/MB/GB 按 1024 进位，未知项单独注明 |
 | NC-16 | 按 3 天成功发布时间保留 | 重复发布刷新私有闭包和构建依赖；下载不续期，没有永久根；独立账本避免纯续期重写分片 |
-| NC-17 | 安全回收 NAR | 所有平台均无保留引用后才删除受控包版本；先移除索引，失败和批次余量下次继续；不承诺立即释放物理空间 |
+| NC-17 | 安全回收 NAR | 所有平台均无保留引用后才删除受控包版本，额外标签不延长保留期；先移除索引，失败和批次余量下次继续；报告完整路径及归档大小，不承诺立即释放物理空间 |
+| NC-18 | 复用索引元数据 | promote 与 GC 共享已校验的不可变元数据副本；可变入口及删除确认保持实时，副本缺失或损坏时回源，不缓存 NAR 或凭据 |
+| NC-19 | 定位非构建耗时 | 发布和 GC 日志显示各阶段耗时、缓存命中、传输调用及重试/显式等待；保持默认 JSON 输出和存储占用 Summary 精简 |
 
 旧个人 Cachix 已清空，私有 GHCR 迁移及两个系统的完整闭包验收已完成。日常流程不再读写旧个人 Cachix；其他已配置的第三方缓存仍可补充依赖。一次性迁移、历史元数据修复和独立临时诊断入口已退役。
 
@@ -100,19 +102,25 @@ Summary 以两张简表显示这些可核算项和各来源上传量，不显示
 
 fork 的 `NIXCACHE_UPLOAD_JOURNAL` 在 HTTP 客户端消费请求体时记录大小，包含 NAR、索引、账本、清单及重试；HEAD 命中复用为零，不包含 HTTP/TLS 协议开销，因而不等于存储净增量。各构建捕获尝试和发布/GC 的记录保留在 `nixcache-upload-*` artifact，跨运行重跑按尝试累加。原回执的逻辑大小不作为上传量。缺失文件、未结束请求、扫描失败或版本在扫描期间变化时显示“不完整”，不冒充零；报告不完整会告警，不将已完成的发布判失败。整轮取消时报告任务跳过。
 
-本分支的保留策略为 **3 天（72 小时）**：工作流调用 `ZihanType/nixcache-oci/gc@v1.2.0`，显式传入 `policy: last-uploaded` 和 `retention-days: '3'`。首次启用会为已有 NAR 建立受控清单并从本次成功发布统一计算 3 天，不重新传输 NAR。之后以成功发布的时间为准，重复发布刷新完整私有依赖闭包和本次构建依赖集合，客户端下载不刷新。没有永久保护的最新 configuration；超过 3 天未再次发布就可退出生产索引，恰好 3 天的边界仍保留。
+生产缓存的保留策略为 **3 天（72 小时）**：工作流调用 `ZihanType/nixcache-oci/gc@v1.3.0`，显式传入 `policy: last-uploaded` 和 `retention-days: '3'`。首次启用会为已有 NAR 建立受控清单并从本次成功发布统一计算 3 天，不重新传输 NAR。之后以成功发布的时间为准，重复发布刷新完整私有依赖闭包和本次构建依赖集合，客户端下载不刷新。没有永久保护的最新 configuration；超过 3 天未再次发布就可退出生产索引，恰好 3 天的边界仍保留。
 
 上传时间保存在独立的压缩账本，顶层索引指向其已提交摘要。纯续期只写账本与顶层指针，复用内容分片和架构清单；失败或未提交的发布不续期。GC 与 promote 共用 `nixcache-production-index` 串行锁；发布锁使用 `queue: max` 保留多个等待任务，避免默认单等待位被后续任务替换。构建与上传仍可并行；新运行只自动取消同分组的旧构建阶段，已进入发布或 GC 的任务继续完成，不访问 Worker、KV、D1。所有写入端须一起升级，不能在启用后继续混用旧发布版本。
 
-定时每四小时及手动运行执行 GC；GC 位于发布节点，等待两个平台结束，排队或长构建会推迟执行，整轮取消时跳过。私有仓库 dispatch 只续期，避免每次提交都消耗删除 API 配额。定时或手动构建失败时，维护节点仍可按既有账本清理，缺失或损坏的账本直接报错停止。每次默认最多删除 100 个受控 NAR 版本，删除间隔 1 秒；先移除过期条目，再删除所有平台均不再引用的 NAR，最后提交删除检查点。共享 NAR 和带额外 tag 的版本不会误删，失败或批次上限留下的记录下次继续处理。失败发布的受控孤立 NAR 也须超过 3 天才可回收。
+定时每四小时及手动运行执行 GC；GC 位于发布节点，等待两个平台结束，排队或长构建会推迟执行，整轮取消时跳过。私有仓库 dispatch 只续期，避免每次提交都消耗删除 API 配额。定时或手动构建失败时，维护节点仍可按既有账本清理，缺失或损坏的账本直接报错停止。每次默认最多删除 100 个受控 NAR 版本，删除间隔 1 秒；先移除过期条目，再删除所有平台均不再引用的 NAR，最后提交删除检查点。所有平台仍有活跃引用的共享 NAR 不删除；额外标签不影响 3 天保留期限，过期受控版本及其标签一同删除。失败或批次上限留下的记录下次继续处理。失败发布的受控孤立 NAR 也须超过 3 天才可回收。
 
-GHCR 包版本删除成功也不代表底层空间立即释放，服务端不可观测占用由 GHCR 处理。Actions 中闭包、计量及统计 artifact 保留 7 天、回执保留 1 天，独立于此缓存策略。此策略在合入主分支并完成首次发布后对生产生效。上线前已通过[生产包权限验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47074714996)：本工作流的 `GITHUB_TOKEN` 成功创建并删除只引用空配置的探测版本，没有修改生产索引或 NAR。
+`promote --track-uploads` 默认向 stdout 显示阶段、已完成项数、总数、百分比和耗时，每 100 项或每 15 秒更新，不依赖 `RUST_LOG`。每阶段结束显示毫秒精度耗时、元数据缓存命中/未命中、GET/HEAD/写入/DELETE 调用数、重试退避和其他显式等待。GC 另行显示过期引用计算、孤立 NAR 扫描、权限探测与删除确认；其固定删除间隔计入显式等待。请求计数不细分重定向跳数，累计等待不能直接从经过时间相减为网络耗时。NAR 清单准备只建立或复用受控版本，不表示再次上传归档内容。
+
+发布节点通过 `NIXCACHE_METADATA_CACHE_DIR` 让 promote 和 GC 直接共享 Runner 临时目录，复用已校验的不可变 OCI 清单、索引分片及时间账本；本次写入的元数据也会预热。生产入口始终实时读取，命中后仍检查摘要、描述符大小及现有结构校验；副本缺失、损坏或目录不可写会回源，NAR 数据和认证信息不进入目录。当前两个步骤在同一 job，不为复用额外上传 artifact；将来跨 job 时可传递该目录，不能用副本取代发布串行锁或 GHCR 实时存在性检查。阶段统计只进入步骤日志，不增加大小 Summary 内容。
+
+GC Action 默认显示退出索引的完整 `/nix/store/...` 路径、关联归档按 GHCR 保存形式的大小、共享引用及各版本删除结果，并写入 Run Summary。相同归档按 digest 去重；此前已不存在的版本不重复计算为本次删除量。批次或失败后待删路径仍随账本保留，后续 GC 可继续追溯。Summary 最多列出 200 条，完整 JSONL 保存为 `nixcache-gc-report-attempt-*` artifact，保留 7 天；无路径依据的旧孤立归档明确标为未知。索引移除、删除请求成功及后台物理空间回收分别报告。
+
+GHCR 包版本删除成功也不代表底层空间立即释放，服务端不可观测占用由 GHCR 处理。Actions 中闭包、计量及统计 artifact 保留 7 天、回执保留 1 天，独立于此缓存策略。该时间账本与回收策略已经在生产启用。上线前已通过[生产包权限验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47074714996)：本工作流的 `GITHUB_TOKEN` 成功创建并删除只引用空配置的探测版本，没有修改生产索引或 NAR。
 
 GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/concepts/product-billing/github-packages)，这不等于永久服务承诺。GitHub 文档中的[删除后 30 天可恢复](https://docs.github.com/en/packages/learn-github-packages/deleting-and-restoring-a-package)是恢复窗口，不是缓存保留期。构建依赖与运行时产物采用同一 3 天规则，物理删除逐批完成。
 
 ## 工具发行与职责边界
 
-OCI 安装 Action 使用完整发行标签 `ZihanType/nixcache-oci/install@v1.2.0`。安装器读取同一标签的二进制清单，校验并安装 builder 和 proxy；本仓库不再编译或发布工具，也不维护上游源码补丁。版本更新由 Dependabot 检查，其他第三方 Action 使用大版本标签。
+OCI 安装 Action 使用完整发行标签 `ZihanType/nixcache-oci/install@v1.3.0`。安装器读取同一标签的二进制清单，校验并安装 builder 和 proxy；本仓库不再编译或发布工具，也不维护上游源码补丁。版本更新由 Dependabot 检查，其他第三方 Action 使用大版本标签。
 
 签名筛选、真实 NAR 大小、KV 开关与分片完整性、OCI 元数据有限重试及对应 Rust 回归测试都在 [fork](https://github.com/ZihanType/nixcache-oci) 中维护。Worker 通过同一发行版的 `worker` Action 下载和校验通用核心，本仓库负责私有认证、原生 NAR 流、双平台路由及部署。
 
@@ -155,4 +163,12 @@ Node 回归在 Runner 执行；本机只做 Shell 语法检查和 actionlint。N
 
 术语见 [GLOSSARY.md](./GLOSSARY.md)，关键取舍见 [ADR](./docs/adr/)。
 
-- [精简 Summary 与完整上传计量回归](https://github.com/ZihanType/public-nix-ci/actions/runs/47154517481)：53 项 Node 回归中的有效测试通过，并以正式运行的三个真实计量 artifact 验证 Linux 来源不再遗漏；精简 Summary 使用该次占用快照生成，Worker 保持 `deploy=false`。
+- [精简 Summary 与完整上传计量回归](https://github.com/ZihanType/public-nix-ci/actions/runs/47154517481)：51 项 Node 回归通过，2 项因环境条件跳过，并以正式运行的三个真实计量 artifact 验证 Linux 来源不再遗漏；精简 Summary 使用该次占用快照生成，Worker 保持 `deploy=false`。
+
+- [正式系统构建及完整闭包验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47140831211)：main 历史整理后的两个系统构建、远端下载与验签、完整闭包内容和引用验证通过；该次计量遗漏问题由后续运行修复并验收。
+- [Linux 上传来源修复后的真实生产运行](https://github.com/ZihanType/public-nix-ci/actions/runs/47152830896)：两个平台构建、发布、GC 和探针验证通过，上传计量三个来源及占用枚举均完整，统计报告无缺失项及错误或警告注解。
+- [精简报告的实际页面验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47156731374)：浏览器确认引用显示为上标 `1, 2`，三条小字说明位于报告末尾并使用单换行，移除双换行后高度由 120px 降至 72px；51 项回归通过、2 项按环境条件跳过。
+
+- [fork v1.2.1 完整发行门禁](https://github.com/ZihanType/nixcache-oci/actions/runs/47167262192)：Rust、Clippy、三个平台工具、Wasm/Loom、Nix/VM 和真实 GHCR 生命周期验证全部通过；七份发行资产的服务端 SHA-256 与清单一致。稳定标签指向包含完整清单的提交，源码为 `ecd2da2`。
+
+- [fork v1.3.0 完整发行门禁](https://github.com/ZihanType/nixcache-oci/actions/runs/47188201267)：三个平台工具、Worker、Rust、Clippy、Wasm/Loom、Nix/VM 及真实 GHCR 生命周期验证通过；覆盖跨进程及复制目录后的元数据复用、损坏回源、实时删除确认和阶段计时。七份发行资产的服务端 SHA-256 与完整清单一致，源码为 `4a3effe`。
