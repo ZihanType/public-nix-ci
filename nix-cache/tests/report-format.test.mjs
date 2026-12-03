@@ -27,9 +27,11 @@ test('Summary 保留大小表格，注意事项置底小字引用，不显示饼
   assert.doesNotMatch(summary, /mermaid|pie|可核算总量 =|A \+ B/);
   assert.equal((summary.match(/<sub>/g) ?? []).length, 1);
   assert.equal((summary.match(/<br>/g) ?? []).length, 2);
+  // GitHub 会把源码换行也变为 br，已有 br 时不能再附加源码换行。
+  assert.doesNotMatch(summary.slice(summary.indexOf('<sub>'),summary.indexOf('</sub>')), /\n/);
   assert.ok(summary.indexOf('<sub>¹ 存在不可观测占用') > summary.indexOf('|Avalon|'));
-  assert.match(summary, /<br>\n² 所有对象按内容摘要在整个包内去重/);
-  assert.match(summary, /<br>\n³ 上传量记录 HTTP 客户端实际消费的请求体/);
+  assert.match(summary, /<br>² 所有对象按内容摘要在整个包内去重/);
+  assert.match(summary, /<br>³ 上传量记录 HTTP 客户端实际消费的请求体/);
   assert.doesNotMatch(summary, /字节|GiB|未压缩 NAR/);
   assert.throws(() => renderReport({ ...report, inventory:{...report.inventory,totalBytes:1} }), /分类之和/);
 });
