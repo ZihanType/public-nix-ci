@@ -20,7 +20,7 @@ test('跳过内容不产生上传事件，重复请求分别累计，部分记�
 test('Summary 保留大小表格，注意事项置底小字引用，不显示饼图或计算公式', () => {
   const report = { repository:'fixture/cache', measuredAt:'2026-12-03T00:00:00Z', inventory:{ totalBytes:3072, complete:true, issues:[], categories:[{id:'A',label:'当前 NAR',bytes:2048,objects:1},{id:'B',label:'待处理 NAR',bytes:1024,objects:1}] }, uploads:{ bytes:1024,complete:true,issues:[],sources:[{label:'Avalon',bytes:1024,complete:true}] } };
   const summary = renderReport(report);
-  assert.match(summary, /GHCR 可核算占用¹²/);
+  assert.match(summary, /GHCR 可核算占用¹、²/);
   assert.match(summary, /\*\*3\.00 KB\*\*/);
   assert.match(summary, /当前 NAR\|2\.00 KB/);
   assert.match(summary, /待处理 NAR\|1\.00 KB/);
