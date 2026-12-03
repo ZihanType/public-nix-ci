@@ -158,3 +158,28 @@ if (args[0] === 'api') {
     assert.equal(discovered.bytes,report.bytes);
   } finally {rmSync(directory,{recursive:true,force:true});}
 });
+
+// GitHub 给复用成功任务分配新 ID/run_attempt，但起止时间仍属于原始执行。
+test('仅重跑其他任务时，复用的上传阶段不能被误判为缺少新计量', () => {
+  const original = {
+    name:'Build work-ubuntu', started_at:'2026-12-03T20:12:33Z', completed_at:'2026-12-03T20:19:53Z',
+    steps:[{name:'上传运行时及构建依赖并生成回执',conclusion:'success'}],
+  };
+  const copies = [4,2,1,3].map(attempt=>({...original,id:100+attempt,run_attempt:attempt}));
+  const root = mkdtempSync(join(tmpdir(),'reused-upload-'));
+  try {
+    const directory = join(root,'nixcache-upload-build-x86_64-linux-attempt-1');
+    mkdirSync(directory);
+    writeFileSync(join(directory,'capture.jsonl'),'{"event":"journal","version":1}\n{"event":"begin","id":"one"}\n{"event":"end","id":"one","body_bytes":624}\n');
+    const sources = expectedUploadSources(copies);
+    const report = readUploadSources(root,sources);
+    assert.equal(report.complete,true,report.issues.join(';'));
+    assert.equal(sources.length,1);
+    assert.equal(report.bytes,624);
+    // 真正重新执行的任务具有新的执行时间，仍必须要求它自己的计量文件。
+    const actualRerun = {...original,id:105,run_attempt:5,started_at:'2026-12-03T20:30:00Z',completed_at:'2026-12-03T20:31:00Z'};
+    const missing = readUploadSources(root,expectedUploadSources([...copies,actualRerun]));
+    assert.equal(missing.complete,false);
+    assert.deepEqual(missing.issues,['x86_64-linux 上传（第 5 次运行）缺少计量文件']);
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});

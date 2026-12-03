@@ -9,11 +9,19 @@ import { formatSize, renderReport, summarizeJournal } from './report-format.mjs'
 const captureStep = '上传运行时及构建依赖并生成回执';
 const publishSteps = ['统一发布生产索引', '按最近 3 天成功发布回收缓存'];
 export function expectedUploadSources(jobs) {
-  const sources = new Map();
+  const sources = new Map(), executions = new Map();
   for (const job of jobs) {
+    assert.ok(Number.isSafeInteger(job.run_attempt) && job.run_attempt > 0, '任务缺少重跑次数，无法完整统计');
+    // GitHub 会给复用的成功任务分配新 ID，却保留原始执行时间；归回最早的真实尝试。
+    // 缺少时间的记录不去重，避免把真正丢失的上传计量静默隐藏。
+    const identity = job.started_at && job.completed_at
+      ? JSON.stringify([job.name, job.started_at, job.completed_at]) : Symbol();
+    const previous = executions.get(identity);
+    if (!previous || job.run_attempt < previous.run_attempt) executions.set(identity,job);
+  }
+  for (const job of executions.values()) {
     const executed = name => job.steps?.some(step => step.name === name && step.conclusion !== 'skipped');
     const attempt = job.run_attempt;
-    assert.ok(Number.isSafeInteger(attempt) && attempt > 0, '任务缺少重跑次数，无法完整统计');
     let key, label;
     if (executed(captureStep)) {
       const system = {'Build Avalon':'aarch64-darwin', 'Build work-ubuntu':'x86_64-linux'}[job.name];
