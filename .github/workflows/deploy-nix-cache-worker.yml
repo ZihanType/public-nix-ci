@@ -33,7 +33,7 @@ jobs:
         run: node --test nix-cache/tests/*.test.mjs
       - name: 获取并校验发行版 Worker 核心
         id: worker-core
-        uses: ZihanType/nixcache-oci/worker@v1.3.0
+        uses: ZihanType/nixcache-oci/worker@v1.3.1
         with:
           path: worker-package
       - name: 复用已验证的 Worker 最终产物

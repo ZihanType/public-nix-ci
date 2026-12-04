@@ -102,7 +102,7 @@ Summary 以两张简表显示这些可核算项和各来源上传量，不显示
 
 fork 的 `NIXCACHE_UPLOAD_JOURNAL` 在 HTTP 客户端消费请求体时记录大小，包含 NAR、索引、账本、清单及重试；HEAD 命中复用为零，不包含 HTTP/TLS 协议开销，因而不等于存储净增量。各构建捕获尝试和发布/GC 的记录保留在 `nixcache-upload-*` artifact，跨运行重跑按尝试累加。原回执的逻辑大小不作为上传量。缺失文件、未结束请求、扫描失败或版本在扫描期间变化时显示“不完整”，不冒充零；报告不完整会告警，不将已完成的发布判失败。整轮取消时报告任务跳过。
 
-生产缓存的保留策略为 **3 天（72 小时）**：工作流调用 `ZihanType/nixcache-oci/gc@v1.3.0`，显式传入 `policy: last-uploaded` 和 `retention-days: '3'`。首次启用会为已有 NAR 建立受控清单并从本次成功发布统一计算 3 天，不重新传输 NAR。之后以成功发布的时间为准，重复发布刷新完整私有依赖闭包和本次构建依赖集合，客户端下载不刷新。没有永久保护的最新 configuration；超过 3 天未再次发布就可退出生产索引，恰好 3 天的边界仍保留。
+生产缓存的保留策略为 **3 天（72 小时）**：工作流调用 `ZihanType/nixcache-oci/gc@v1.3.1`，显式传入 `policy: last-uploaded` 和 `retention-days: '3'`。首次启用会为已有 NAR 建立受控清单并从本次成功发布统一计算 3 天，不重新传输 NAR。之后以成功发布的时间为准，重复发布刷新完整私有依赖闭包和本次构建依赖集合，客户端下载不刷新。没有永久保护的最新 configuration；超过 3 天未再次发布就可退出生产索引，恰好 3 天的边界仍保留。
 
 上传时间保存在独立的压缩账本，顶层索引指向其已提交摘要。纯续期只写账本与顶层指针，复用内容分片和架构清单；失败或未提交的发布不续期。GC 与 promote 共用 `nixcache-production-index` 串行锁；发布锁使用 `queue: max` 保留多个等待任务，避免默认单等待位被后续任务替换。构建与上传仍可并行；新运行只自动取消同分组的旧构建阶段，已进入发布或 GC 的任务继续完成，不访问 Worker、KV、D1。所有写入端须一起升级，不能在启用后继续混用旧发布版本。
 
@@ -120,7 +120,9 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 
 ## 工具发行与职责边界
 
-OCI 安装 Action 使用完整发行标签 `ZihanType/nixcache-oci/install@v1.3.0`。安装器读取同一标签的二进制清单，校验并安装 builder 和 proxy；本仓库不再编译或发布工具，也不维护上游源码补丁。版本更新由 Dependabot 检查，其他第三方 Action 使用大版本标签。
+OCI 安装 Action 使用完整发行标签 `ZihanType/nixcache-oci/install@v1.3.1`。安装器读取同一标签的二进制清单，校验并安装 builder 和 proxy；本仓库不再编译或发布工具，也不维护上游源码补丁。版本更新由 Dependabot 检查，其他第三方 Action 使用大版本标签。
+
+受控 NAR 清单按流式归档上限校验大小，默认 16 GiB；读取清单只检查描述符，不下载归档内容。索引、上传时间账本等缓冲元数据仍保持 64 MiB 上限，避免大于 64 MiB 的构建工具归档在上传复用或 GC 扫描时被误拒绝。
 
 签名筛选、真实 NAR 大小、KV 开关与分片完整性、OCI 元数据有限重试及对应 Rust 回归测试都在 [fork](https://github.com/ZihanType/nixcache-oci) 中维护。Worker 通过同一发行版的 `worker` Action 下载和校验通用核心，本仓库负责私有认证、原生 NAR 流、双平台路由及部署。
 
