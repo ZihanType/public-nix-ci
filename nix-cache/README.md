@@ -179,3 +179,6 @@ Node 回归在 Runner 执行；本机只做 Shell 语法检查和 actionlint。N
 
 - [v1.3.0 正式生产串联验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47193380523/job/144605976023)：两个平台构建、上传、生产索引发布、GC 及真实探针下载验签通过。promote 总用时 109.504 秒，其中首次读取 1,672 个分片用时 90.436 秒；紧随其后的 GC 读取 1,674 个分片全部命中，分片 GET 为 0，读取合计 0.138 秒。GC 总用时 12.538 秒，孤立 NAR 扫描为 7.169 秒、31 次 GET。该结果区分了首次冷读与同一 Runner 内的复用，下一轮优化可优先处理 promote 的首次冷读。
 - [成功任务复用与真实报告修正验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47208009718)：55 项 Node 回归中 52 项通过、3 项按环境条件跳过；使用上述运行的真实任务记录、全部计量 artifact 及 2026-12-03 21:26:53 UTC 的完整存储快照重放。五个实际上传来源均完整，合计 1.32 MB，可核算占用 8.90 GB，无错误或警告注解。GitHub 重跑时复制的成功任务按名称及实际起止时间归回最早尝试；真实重新执行的任务仍单独计量，缺失文件仍会告警。原始运行中的统计告警由该修正报告替代。
+
+- [fork v1.3.1 正式发行门禁](https://github.com/ZihanType/nixcache-oci/actions/runs/47255699187)：298 项 Rust 测试、三个平台工具、Worker、Wasm/Loom、Nix/VM 及真实 GHCR 生命周期验证通过。大 NAR 清单复用与孤立归档回收不再误用 64 MiB 缓冲上限；七份发行资产的服务端 SHA-256 与完整清单一致，源码为 `45bc320`。
+- [v1.3.1 预热生产验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47263130200)：两个平台的预热构建、运行时及构建依赖上传、生产索引发布、GC 和真实探针下载验签通过，覆盖原先失败的 Linux 上传与 GC；[Worker 打包验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47263134323)也已通过。
