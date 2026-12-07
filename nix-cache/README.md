@@ -180,6 +180,8 @@ Node 回归在 Runner 执行；本机只做 Shell 语法检查和 actionlint。N
 
 - [构建、GC 与统计拆分回归](https://github.com/ZihanType/public-nix-ci/actions/runs/47740402847)：65 项 Node 回归中 62 项通过、3 项按环境条件跳过；覆盖整体工作流互斥、每日调度及回收上限、独立 GC 与重跑计量、上传报告不访问 GHCR，以及统计采集失败时保存部分报告并返回失败。验证保持 `deploy=false`，未触发生产 GC 或系统构建。
 
+- 拆分后的主分支生产验收（提交 `a8d7e85`）：[GC](https://github.com/ZihanType/public-nix-ci/actions/runs/47740820455)、[双平台构建与发布](https://github.com/ZihanType/public-nix-ci/actions/runs/47740831201)、[独立存储统计](https://github.com/ZihanType/public-nix-ci/actions/runs/47740841018)全部成功。实际执行区间依次为 2026-12-07 UTC 03:12:59–03:16:29、03:16:31–03:24:46、03:24:48–03:30:13，互不重叠，两个等待运行均保留；同次双平台仍并行。GC 删除 33 个受控版本、无待删余量，元数据上传 647.57 KB；构建三个上传来源合计 489.54 KB；统计扫描 3445 个版本，可核算占用 10.93 GB。三个机器报告均完整，统计分类合计一致；构建通过真实探针下载验签，上传报告与存储报告各自保持已约定的计量边界。
+
 - [精简 Summary 与完整上传计量回归](https://github.com/ZihanType/public-nix-ci/actions/runs/47154517481)：51 项 Node 回归通过，2 项因环境条件跳过，并以正式运行的三个真实计量 artifact 验证 Linux 来源不再遗漏；精简 Summary 使用该次占用快照生成，Worker 保持 `deploy=false`。
 
 - [正式系统构建及完整闭包验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47140831211)：main 历史整理后的两个系统构建、远端下载与验签、完整闭包内容和引用验证通过；该次计量遗漏问题由后续运行修复并验收。
