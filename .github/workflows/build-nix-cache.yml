@@ -111,7 +111,7 @@ jobs:
             keep-outputs = true
 
       - name: 安装固定版本的 OCI 缓存工具
-        uses: ZihanType/nixcache-oci/install@v1.3.1
+        uses: ZihanType/nixcache-oci/install@v2.0.0
 
       - name: 启动 Runner 内的 GHCR 读取代理
         id: ghcr-proxy
@@ -263,7 +263,7 @@ jobs:
         run: node --test nix-cache/tests/proxy-session.test.mjs nix-cache/tests/prepare-capture.test.mjs
 
       - name: 安装固定版本的 OCI 缓存工具
-        uses: ZihanType/nixcache-oci/install@v1.3.1
+        uses: ZihanType/nixcache-oci/install@v2.0.0
 
       - name: 收集两个平台的回执
         run: |

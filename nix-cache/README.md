@@ -115,7 +115,7 @@ fork 的 `NIXCACHE_UPLOAD_JOURNAL` 在 HTTP 客户端消费请求体时记录大
 
 存储统计发生请求失败、限流、元数据损坏或缺失、扫描预算耗尽，以及检测到外部版本变更时，保存能生成的部分报告、明确不完整原因，并将本次独立统计运行标为失败；不自动重做全量扫描，保留既有请求级有限重试。工作流整体互斥消除了这三个入口之间的扫描竞态，但不掩盖其他采集故障。GHCR 未提供接口的孤立 blob、后台保留及临时数据属于不可观测占用，单独说明，不视为零，也不单独导致统计失败。
 
-生产缓存的保留策略为 **3 天（72 小时）**：工作流调用 `ZihanType/nixcache-oci/gc@v1.3.1`，显式传入 `policy: last-uploaded` 和 `retention-days: '3'`。首次启用会为已有 NAR 建立受控清单并从本次成功发布统一计算 3 天，不重新传输 NAR。之后以成功发布的时间为准，重复发布刷新完整私有依赖闭包和本次构建依赖集合，客户端下载不刷新。没有永久保护的最新 configuration；超过 3 天未再次发布就可退出生产索引，恰好 3 天的边界仍保留。
+生产缓存的保留策略为 **3 天（72 小时）**：工作流调用 `ZihanType/nixcache-oci/gc@v2.0.0`，显式传入 `policy: last-uploaded` 和 `retention-days: '3'`。首次启用会为已有 NAR 建立受控清单并从本次成功发布统一计算 3 天，不重新传输 NAR。之后以成功发布的时间为准，重复发布刷新完整私有依赖闭包和本次构建依赖集合，客户端下载不刷新。没有永久保护的最新 configuration；超过 3 天未再次发布就可退出生产索引，恰好 3 天的边界仍保留。
 
 上传时间保存在独立的压缩账本，顶层索引指向其已提交摘要。纯续期只写账本与顶层指针，复用内容分片和架构清单；失败或未提交的发布不续期。构建、GC、统计共用 `nixcache-operations` 工作流级锁；从构建读取和上传到发布结束都处于同一次互斥范围，避免复用条目在发布前被 GC 移除。所有写入端须采用同一并发约束，不能在切换后混用旧工作流或绕过锁直接发布、回收。
 
@@ -133,7 +133,7 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 
 ## 工具发行与职责边界
 
-OCI 安装 Action 使用完整发行标签 `ZihanType/nixcache-oci/install@v1.3.1`。安装器读取同一标签的二进制清单，校验并安装 builder 和 proxy；本仓库不再编译或发布工具，也不维护上游源码补丁。版本更新由 Dependabot 检查，其他第三方 Action 使用大版本标签。
+OCI 安装 Action 使用完整发行标签 `ZihanType/nixcache-oci/install@v2.0.0`。安装器通过 Node.js 直接下载同一标签清单中的 builder 和 proxy，完成 SHA-256 校验后加入 PATH；不再调用 `nix build` 或拉取安装包装所需的 nixpkgs、stdenv 和 SDK，也不提供源码安装入口。本仓库不再编译或发布工具，也不维护上游源码补丁。GC 和 Worker 核心使用同一工具发行版；版本更新由 Dependabot 检查，其他第三方 Action 使用大版本标签。
 
 受控 NAR 清单按流式归档上限校验大小，默认 16 GiB；读取清单只检查描述符，不下载归档内容。索引、上传时间账本等缓冲元数据仍保持 64 MiB 上限，避免大于 64 MiB 的构建工具归档在上传复用或 GC 扫描时被误拒绝。
 
@@ -199,3 +199,5 @@ Node 回归在 Runner 执行；本机只做 Shell 语法检查和 actionlint。N
 
 - [fork v1.3.1 正式发行门禁](https://github.com/ZihanType/nixcache-oci/actions/runs/47255699187)：298 项 Rust 测试、三个平台工具、Worker、Wasm/Loom、Nix/VM 及真实 GHCR 生命周期验证通过。大 NAR 清单复用与孤立归档回收不再误用 64 MiB 缓冲上限；七份发行资产的服务端 SHA-256 与完整清单一致，源码为 `45bc320`。
 - [v1.3.1 预热生产验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47263130200)：两个平台的预热构建、运行时及构建依赖上传、生产索引发布、GC 和真实探针下载验签通过，覆盖原先失败的 Linux 上传与 GC；[Worker 打包验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47263134323)也已通过。
+
+- [fork v2.0.0 正式发行门禁](https://github.com/ZihanType/nixcache-oci/actions/runs/47752405994)：三个平台工具、Worker、Rust、Clippy、Wasm/Loom、Nix/VM 和真实 GHCR 生命周期验证通过。安装器仅直接下载和校验发行二进制，删除源码安装入口及 `source` 输入；各平台 14 项安装回归和真实执行验收通过。七份发行资产的服务端 SHA-256 与完整清单一致，源码为 `284c53d`。

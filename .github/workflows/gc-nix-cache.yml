@@ -40,7 +40,7 @@ jobs:
           printf 'NIXCACHE_METADATA_CACHE_DIR=%s/nixcache-metadata\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: 按最近 3 天成功发布回收缓存
         id: gc
-        uses: ZihanType/nixcache-oci/gc@v1.3.1
+        uses: ZihanType/nixcache-oci/gc@v2.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           policy: last-uploaded
