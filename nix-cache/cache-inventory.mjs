@@ -108,6 +108,7 @@ export function createInventoryClient(env, fetcher = fetch) {
 export async function scanInventory(client) {
   const objects = new Map(), activeNars = new Set(), narCandidates = new Set();
   const processed = new Set(), pending = [], issues = new Set();
+  const requiredManifests = new Map(), missingManifests = new Set();
   let currentGraphComplete = true;
   const issue = (message, current = false) => { issues.add(message); if (current) currentGraphComplete = false; };
   function remember(digest, size, current, nar = false, exact = false) {
@@ -121,8 +122,9 @@ export async function scanInventory(client) {
     objects.set(digest, {size, current:current || old?.current || false, nar:nar || old?.nar || false, exact:exact || old?.exact || false});
     if (nar) narCandidates.add(digest);
   }
-  function enqueue(kind, digest, current) {
+  function enqueue(kind, digest, current, allowMissing = false) {
     assert.match(digest, digestPattern);
+    if (kind === 'manifest' && !allowMissing) requiredManifests.set(digest, current || requiredManifests.get(digest) || false);
     // 先完整读取生产图；其后历史遍历不会降低已确认的生产归属。
     const key = kind + digest;
     if (!processed.has(key)) { processed.add(key); pending.push({kind, digest, current}); }
@@ -159,7 +161,8 @@ export async function scanInventory(client) {
       for (const [digest, artifact] of Object.entries(data.nars)) {
         assert.match(digest, digestPattern);
         narCandidates.add(digest);
-        enqueue('manifest', artifact.manifest_digest, current);
+        // 历史账本保留 GC 前的 NAR 清单摘要，404 可表示已完成回收；当前账本仍须可读。
+        enqueue('manifest', artifact.manifest_digest, current, !current);
       }
     } else throw new Error('未知缓存元数据结构');
   }
@@ -169,7 +172,7 @@ export async function scanInventory(client) {
       await parallel(batch, async task => {
         try {
           const record = await client[task.kind](task.digest);
-          if (!record) { issue('部分清单在扫描期间不可读取', task.current); return; }
+          if (!record) { missingManifests.add(task.digest); return; }
           if (task.kind === 'manifest') manifest(record, task.current);
           else metadata(record, task.digest, task.current);
         } catch { issue('部分元数据读取或校验失败', task.current); }
@@ -218,6 +221,10 @@ export async function scanInventory(client) {
     }
   } catch { issue('GHCR 包版本未完整枚举'); }
   await drain();
+  // 同一摘要可能先由历史账本发现，随后又被索引或活跃版本要求；遍历完成后统一判定。
+  for (const digest of missingManifests) {
+    if (requiredManifests.has(digest)) issue('部分清单在扫描期间不可读取', requiredManifests.get(digest));
+  }
   await verifyNars();
   // 配置及不解码的其他 layer 同样用 HEAD 核实，不能把声明大小误当成实际保存大小。
   await parallel([...objects].filter(([, object]) => !object.nar && !object.exact), async ([digest, object]) => {

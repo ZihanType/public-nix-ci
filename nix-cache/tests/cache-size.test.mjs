@@ -55,6 +55,31 @@ function fixture() {
   return {fake, manifests, blobs, top, shared, old, get narGets(){return narGets;}, get cdn(){return cdn;}};
 }
 
+// GC 删除 NAR 版本并提交新账本后，旧账本仍保存被删除清单的摘要。
+function retiredLedgerFixture({current = false, listed = false, missingStatus = 404} = {}) {
+  const f = fixture(), deleted = hash('retired-nar'), missing = hash('retired-nar-manifest');
+  const add = (map, data) => { const digest = hash(data); map.set(digest, data); return digest; };
+  const ledgerData = zstdCompressSync(Buffer.from(JSON.stringify({uploads:{}, nars:{[deleted]:{manifest_digest:missing, compressed_size:4096}}})));
+  const ledger = add(f.blobs, ledgerData), config = hash('{}');
+  const ledgerManifest = add(f.manifests, Buffer.from(JSON.stringify({
+    config:{digest:config,size:f.blobs.get(config).length,mediaType:'application/json'},
+    layers:[{digest:ledger,size:ledgerData.length,mediaType:'application/vnd.nixcache.upload-ledger.v1+json+zstd'}],
+  })));
+  const top = current ? add(f.manifests, Buffer.from(JSON.stringify({
+    ...JSON.parse(f.manifests.get(f.top)), annotations:{'org.nixos.nixcache.upload-ledger.v1':ledgerManifest},
+  }))) : f.top;
+  const fake = async (input, options) => {
+    const url = new URL(input);
+    if (url.origin === 'https://api.github.com') {
+      return Response.json([...f.manifests.keys(), ...(listed ? [missing] : [])].map(name => ({name})));
+    }
+    if (url.pathname.endsWith('/manifests/cache-index')) return new Response(f.manifests.get(top));
+    if (url.pathname.endsWith('/manifests/' + missing)) return new Response(null, {status:missingStatus});
+    return f.fake(input, options);
+  };
+  return {...f, fake, missing};
+}
+
 test('存储大小按摘要全包去重，NAR 只做 HEAD，压缩元数据和原始清单各按保存格式核算', async () => {
   const f = fixture();
   const report = await scanInventory(createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, f.fake));
@@ -65,6 +90,41 @@ test('存储大小按摘要全包去重，NAR 只做 HEAD，压缩元数据和�
   assert.equal(report.totalBytes, expected);
   assert.equal(report.categories.reduce((sum, part) => sum + part.bytes, 0), expected);
   assert.equal(f.narGets, 0); assert.ok(f.cdn > 0);
+});
+
+test('历史账本引用已回收的 NAR 清单时，可读取内容仍可完整核算', async () => {
+  const f = retiredLedgerFixture();
+  const report = await scanInventory(createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, f.fake));
+  assert.equal(report.complete, true, report.issues.join(';'));
+  const expected = [...f.manifests.values(), ...f.blobs.values()].reduce((sum, bytes) => sum + bytes.length, 3072);
+  assert.equal(report.totalBytes, expected);
+  assert.equal(report.categories[0].bytes, 2048);
+  assert.equal(report.categories[1].bytes, 1024);
+});
+
+test('当前账本或活跃版本缺失 NAR 清单时，仍须报告统计不完整', async () => {
+  for (const options of [{current:true}, {listed:true}]) {
+    const f = retiredLedgerFixture(options);
+    const report = await scanInventory(createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, f.fake));
+    assert.equal(report.complete, false);
+    assert.ok(report.issues.includes('部分清单在扫描期间不可读取'));
+  }
+});
+
+test('历史账本之外的索引仍引用缺失清单时，不能因账本旧引用而忽略', async () => {
+  const f = retiredLedgerFixture();
+  const index = Buffer.from(JSON.stringify({manifests:[{digest:f.missing,size:0}]}));
+  f.manifests.set(hash(index), index);
+  const report = await scanInventory(createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, f.fake));
+  assert.equal(report.complete, false);
+  assert.ok(report.issues.includes('部分清单在扫描期间不可读取'));
+});
+
+test('历史账本引用清单的权限错误仍须报告统计不完整', async () => {
+  const f = retiredLedgerFixture({missingStatus:403});
+  const report = await scanInventory(createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, f.fake));
+  assert.equal(report.complete, false);
+  assert.ok(report.issues.includes('部分元数据读取或校验失败'));
 });
 
 test('配置等不解码对象也读取实际保存大小，不相信错误的清单声明', async () => {
