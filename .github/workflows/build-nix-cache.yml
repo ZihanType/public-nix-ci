@@ -20,6 +20,12 @@ on:
         type: boolean
         default: false
 
+# 三个工作流整体互斥；覆盖捕获、复用和发布，避免 GC 在发布前回收依赖。
+concurrency:
+  group: nixcache-operations
+  queue: max
+  cancel-in-progress: false
+
 env:
   NIXCACHE_REPO: zihantype/public-nix-ci-private
   # 第一步生成的专用公钥；对应私钥只保存在 NIX_SIGNING_KEY Secret 中。
@@ -41,11 +47,6 @@ jobs:
 
   build-cache:
     needs: validate-runtime
-    # 只取消重复的构建阶段；已进入发布或 GC 的任务继续持有写锁。
-    concurrency:
-      group: >-
-        nixcache-build-${{ github.event_name }}-${{ github.event.client_payload.source_run_id || github.ref }}-${{ matrix.target.system }}
-      cancel-in-progress: true
     name: Build ${{ matrix.target.name }}
     runs-on: ${{ matrix.target.runner }}
     permissions:
@@ -240,22 +241,13 @@ jobs:
 
   publish-index:
     timeout-minutes: 90
-    name: 发布、回收并验证 OCI 缓存索引
+    name: 发布并验证 OCI 缓存索引
     needs: [validate-runtime, build-cache]
-    # 定时或手动运行即使构建失败，也可按既有账本回收过期内容。
-    if: >-
-      always() && !cancelled() && needs.validate-runtime.result == 'success'
-      && (needs.build-cache.result == 'success' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
       packages: write
-    # 同一生产索引只有一个发布者，跨工作流运行串行执行。
-    concurrency:
-      group: nixcache-production-index
-      queue: max
-      cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
@@ -274,7 +266,6 @@ jobs:
         uses: ZihanType/nixcache-oci/install@v1.3.1
 
       - name: 收集两个平台的回执
-        if: needs.build-cache.result == 'success'
         run: |
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --pattern 'nixcache-receipt-*' --dir "$RUNNER_TEMP/receipts"
@@ -285,40 +276,21 @@ jobs:
               "$receipt"
           done
 
-      - name: 准备上传计量与共享索引元数据目录
+      - name: 准备发布计量与索引元数据目录
         run: |
           mkdir -p "$RUNNER_TEMP/nixcache-uploads" "$RUNNER_TEMP/nixcache-metadata"
           printf 'NIXCACHE_UPLOAD_JOURNAL=%s/nixcache-uploads/publish.jsonl\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          # promote 与 GC 位于同一 job，直接复用目录，不经 artifact 上传和下载。
+          # 每次运行只在本 Runner 复用校验过的元数据，不传输 NAR 或凭据。
           printf 'NIXCACHE_METADATA_CACHE_DIR=%s/nixcache-metadata\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - name: 统一发布生产索引
         id: promote
-        if: needs.build-cache.result == 'success'
         run: |
           nixcache-builder promote --track-uploads --repo "$NIXCACHE_REPO" \
             --receipts-dir "$RUNNER_TEMP/receipts" --target-tag cache-index
 
-      - name: 按最近 3 天成功发布回收缓存
-        id: gc
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        uses: ZihanType/nixcache-oci/gc@v1.3.1
-        with:
-          repo: ${{ env.NIXCACHE_REPO }}
-          policy: last-uploaded
-          retention-days: '3'
-
-      - name: 保存 GC 路径与归档回收明细
-        if: always() && steps.gc.outputs.report-file != ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: nixcache-gc-report-attempt-${{ github.run_attempt }}
-          path: ${{ steps.gc.outputs.report-file }}
-          retention-days: 7
-          if-no-files-found: error
-
-      - name: 保存发布与回收的上传计量
-        if: always() && (steps.promote.outcome != 'skipped' || steps.gc.outcome != 'skipped')
+      - name: 保存索引发布的上传计量
+        if: always() && (steps.promote.outcome == 'success' || steps.promote.outcome == 'failure' || steps.promote.outcome == 'cancelled')
         uses: actions/upload-artifact@v7
         with:
           name: nixcache-upload-publish-attempt-${{ github.run_attempt }}
@@ -327,7 +299,6 @@ jobs:
           if-no-files-found: error
 
       - name: 验证两个平台的远端下载及签名
-        if: needs.build-cache.result == 'success'
         run: |
           for system in aarch64-darwin x86_64-linux; do
             receipt="$RUNNER_TEMP/receipts/nixcache-receipt-$system/receipt-$system.json"
@@ -344,11 +315,11 @@ jobs:
           done
 
       - name: 为完整验证腾出远端 Runner 空间
-        if: needs.build-cache.result == 'success' && (vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures))
+        if: vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures)
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
 
       - name: 完整验证两个系统闭包
-        if: needs.build-cache.result == 'success' && (vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures))
+        if: vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures)
         run: |
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --pattern 'nixcache-closure-*' --dir "$RUNNER_TEMP/closures"
@@ -362,8 +333,8 @@ jobs:
             rm -rf "$RUNNER_TEMP/verified-closure-$system"
           done
 
-  report-cache:
-    name: GHCR 上传量与存储占用报告
+  report-uploads:
+    name: 本次构建实际上传量
     needs: [validate-runtime, build-cache, publish-index]
     if: always() && !cancelled() && needs.validate-runtime.result == 'success'
     runs-on: ubuntu-latest
@@ -371,21 +342,19 @@ jobs:
     permissions:
       contents: read
       actions: read
-      packages: read
     env:
       GH_TOKEN: ${{ github.token }}
-      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
-      - name: 准备统计路径
+      - name: 准备上传计量路径
         run: |
           {
             printf 'NIXCACHE_JOBS_FILE=%s/nixcache-jobs.json\n' "$RUNNER_TEMP"
             printf 'NIXCACHE_UPLOADS_DIR=%s/upload-metrics\n' "$RUNNER_TEMP"
-            printf 'NIXCACHE_REPORT_FILE=%s/ghcr-storage-report.json\n' "$RUNNER_TEMP"
+            printf 'NIXCACHE_REPORT_FILE=%s/upload-report.json\n' "$RUNNER_TEMP"
           } >> "$GITHUB_ENV"
       - name: 收集整个运行各次尝试的上传计量
         continue-on-error: true
@@ -393,15 +362,15 @@ jobs:
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" \
             | jq '[.[].jobs[]]' > "$NIXCACHE_JOBS_FILE"
           bash nix-cache/collect-upload-metrics.sh
-      - name: 在 Summary 展示实际上传量和 GHCR 可核算占用
-        # 不完整统计明确告警，但不会把缓存发布本身判定为失败。
+      - name: 在 Summary 展示本次实际上传量
+        # 计量缺失仍告警并保存已知值，不改变已完成发布的结果。
         continue-on-error: true
-        run: node nix-cache/cache-size.mjs
-      - name: 保存可复核的存储统计
+        run: node nix-cache/upload-report.mjs
+      - name: 保存可复核的上传计量报告
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ghcr-storage-report-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ghcr-storage-report.json
+          name: nixcache-upload-report-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/upload-report.json
           retention-days: 7
           if-no-files-found: warn

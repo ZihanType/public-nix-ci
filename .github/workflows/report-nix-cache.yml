@@ -1,0 +1,45 @@
+name: report-nix-cache
+
+on:
+  schedule:
+    # UTC 20:17 对应北京时间次日 04:17；与 GC 错开一小时，仍独立触发。
+    - cron: '17 20 * * *'
+  workflow_dispatch:
+
+# 统计也参与整体互斥，防止构建上传或 GC 删除改变扫描对象。
+concurrency:
+  group: nixcache-operations
+  queue: max
+  cancel-in-progress: false
+
+env:
+  NIXCACHE_REPO: zihantype/public-nix-ci-private
+
+jobs:
+  report-cache:
+    name: GHCR 存储占用报告
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - name: 在 Summary 展示 GHCR 可核算占用
+        # 不完整采集退出失败；后续 always 步骤仍保存可用的部分结果。
+        env:
+          NIXCACHE_REPORT_FILE: ${{ runner.temp }}/ghcr-storage-report.json
+        run: node nix-cache/cache-size.mjs
+      - name: 保存可复核的存储统计
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ghcr-storage-report-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ghcr-storage-report.json
+          retention-days: 7
+          if-no-files-found: warn

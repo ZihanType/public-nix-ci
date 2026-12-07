@@ -1,0 +1,106 @@
+name: gc-nix-cache
+
+on:
+  schedule:
+    # UTC 19:17 对应北京时间次日 03:17；每日维护窗口避开整点。
+    - cron: '17 19 * * *'
+  workflow_dispatch:
+
+# 与构建、统计共用固定组；排队等待，不取消正在写入或删除的运行。
+concurrency:
+  group: nixcache-operations
+  queue: max
+  cancel-in-progress: false
+
+env:
+  NIXCACHE_REPO: zihantype/public-nix-ci-private
+
+jobs:
+  gc:
+    name: 回收过期 OCI 缓存
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - name: 确认回收目标为私有 GHCR 包
+        run: |
+          visibility=$(gh api users/ZihanType/packages/container/public-nix-ci-private%2Fnix-cache --jq .visibility)
+          test "$visibility" = private
+      - name: 准备 GC 上传计量与索引元数据目录
+        run: |
+          mkdir -p "$RUNNER_TEMP/nixcache-uploads" "$RUNNER_TEMP/nixcache-metadata"
+          printf 'NIXCACHE_UPLOAD_JOURNAL=%s/nixcache-uploads/gc.jsonl\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'NIXCACHE_METADATA_CACHE_DIR=%s/nixcache-metadata\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: 按最近 3 天成功发布回收缓存
+        id: gc
+        uses: ZihanType/nixcache-oci/gc@v1.3.1
+        with:
+          repo: ${{ env.NIXCACHE_REPO }}
+          policy: last-uploaded
+          retention-days: '3'
+          # 用户指定每日单次上限 1000，失败和余量由后续运行继续处理。
+          max-deletions: '1000'
+      - name: 保存 GC 路径与归档回收明细
+        if: always() && steps.gc.outputs.report-file != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-gc-report-attempt-${{ github.run_attempt }}
+          path: ${{ steps.gc.outputs.report-file }}
+          retention-days: 7
+          if-no-files-found: error
+      - name: 保存 GC 元数据上传计量
+        if: always() && (steps.gc.outcome == 'success' || steps.gc.outcome == 'failure' || steps.gc.outcome == 'cancelled')
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-upload-gc-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nixcache-uploads/*.jsonl
+          retention-days: 7
+          if-no-files-found: error
+
+  report-uploads:
+    name: 本次 GC 元数据实际上传量
+    needs: gc
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - name: 准备上传计量路径
+        run: |
+          {
+            printf 'NIXCACHE_JOBS_FILE=%s/nixcache-jobs.json\n' "$RUNNER_TEMP"
+            printf 'NIXCACHE_UPLOADS_DIR=%s/upload-metrics\n' "$RUNNER_TEMP"
+            printf 'NIXCACHE_REPORT_FILE=%s/upload-report.json\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+      - name: 收集整个运行各次尝试的上传计量
+        continue-on-error: true
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" \
+            | jq '[.[].jobs[]]' > "$NIXCACHE_JOBS_FILE"
+          bash nix-cache/collect-upload-metrics.sh
+      - name: 在 Summary 展示本次 GC 实际上传量
+        continue-on-error: true
+        run: node nix-cache/upload-report.mjs
+      - name: 保存可复核的上传计量报告
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-upload-report-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/upload-report.json
+          retention-days: 7
+          if-no-files-found: warn
