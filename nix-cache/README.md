@@ -201,3 +201,4 @@ Node 回归在 Runner 执行；本机只做 Shell 语法检查和 actionlint。N
 - [v1.3.1 预热生产验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47263130200)：两个平台的预热构建、运行时及构建依赖上传、生产索引发布、GC 和真实探针下载验签通过，覆盖原先失败的 Linux 上传与 GC；[Worker 打包验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47263134323)也已通过。
 
 - [fork v2.0.0 正式发行门禁](https://github.com/ZihanType/nixcache-oci/actions/runs/47752405994)：三个平台工具、Worker、Rust、Clippy、Wasm/Loom、Nix/VM 和真实 GHCR 生命周期验证通过。安装器仅直接下载和校验发行二进制，删除源码安装入口及 `source` 输入；各平台 14 项安装回归和真实执行验收通过。七份发行资产的服务端 SHA-256 与完整清单一致，源码为 `284c53d`。
+- [v2.0.0 生产构建验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47753578618)：65 项消费者回归、双平台构建与上传、生产索引发布和上传报告全部通过。三处工具安装均直接下载并校验源码 `284c53d` 的发行二进制，无 Nix 求值或安装包装；本次 macOS、Linux 和发布任务的安装耗时分别为 2.236、2.342 和 1.848 秒。[Worker 打包验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47753582704)也已通过。
