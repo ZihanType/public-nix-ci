@@ -311,7 +311,6 @@ jobs:
               --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$probe"
             nix store verify --store "$store" --sigs-needed 1 \
               --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$probe"
-            printf '%s：已从 GHCR 下载验证产物并验证签名。\n' "$system" >> "$GITHUB_STEP_SUMMARY"
           done
 
       - name: 为完整验证腾出远端 Runner 空间
@@ -329,7 +328,6 @@ jobs:
             export NIXCACHE_CLOSURE_FILE="$RUNNER_TEMP/closures/nixcache-closure-$system/closure-$system.json"
             export NIXCACHE_VERIFIED_STORE="file://$RUNNER_TEMP/verified-closure-$system?compression=zstd&compression-level=1"
             bash nix-cache/proxy-session.sh run bash nix-cache/download-closure.sh
-            printf '%s：直读 GHCR 的完整闭包内容、引用和签名均通过验证。\n' "$system" >> "$GITHUB_STEP_SUMMARY"
             rm -rf "$RUNNER_TEMP/verified-closure-$system"
           done
 
