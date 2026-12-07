@@ -6,6 +6,27 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
+test('构建、GC、统计整体共用固定排队锁，同次构建双平台仍由矩阵并行', () => {
+  const read = name => readFileSync(new URL('../../.github/workflows/' + name, import.meta.url), 'utf8');
+  const build = read('build-nix-cache.yml'), gc = read('gc-nix-cache.yml'), report = read('report-nix-cache.yml');
+  for (const workflow of [build,gc,report]) {
+    const concurrency = workflow.match(/^concurrency:\n((?:  .+\n)+)/m)?.[1];
+    assert.match(concurrency ?? '', /^  group: nixcache-operations$/m);
+    assert.match(concurrency, /^  queue: max$/m);
+    assert.match(concurrency, /^  cancel-in-progress: false$/m);
+    assert.doesNotMatch(workflow, /^    concurrency:/m, '子任务不能与父工作流重复获取同一锁');
+  }
+  assert.match(build, /fail-fast: false[\s\S]*matrix:[\s\S]*system: aarch64-darwin[\s\S]*system: x86_64-linux/);
+  assert.doesNotMatch(build, /nixcache-oci\/gc@|node nix-cache\/cache-size\.mjs/);
+  assert.match(build, /node nix-cache\/upload-report\.mjs/);
+  assert.match(gc, /cron: '17 19 \* \* \*'/);
+  assert.match(gc, /max-deletions: '1000'/);
+  assert.match(report, /cron: '17 20 \* \* \*'/);
+  for (const workflow of [gc,report]) assert.match(workflow, /^  workflow_dispatch:/m);
+  assert.doesNotMatch(report, /continue-on-error|collect-upload-metrics|needs:/);
+  assert.match(report, /if: always\(\)/);
+});
+
 test('安装代理工具前，Nix 不能请求尚未启动的回环缓存', async () => {
   const workflow = readFileSync(new URL('../../.github/workflows/build-nix-cache.yml', import.meta.url), 'utf8');
   const build = workflow.split('\n  build-cache:')[1].split('\n  publish-index:')[0];

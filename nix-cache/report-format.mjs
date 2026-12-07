@@ -43,21 +43,28 @@ export function summarizeJournal(text) {
 const escape = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('|', '&#124;').replaceAll('\n', ' ');
 
 export function renderReport(report) {
-  const { inventory, uploads } = report;
+  const { inventory } = report;
   const parts = inventory.categories;
   assert.equal(parts.reduce((sum, part) => sum + part.bytes, 0), inventory.totalBytes, '分类之和必须等于可核算总量');
-  const incomplete = !inventory.complete || !uploads.complete;
-  let out = '## GHCR 上传量与存储占用\n\n';
-  out += `|本次实际上传³${uploads.complete ? '' : '（不完整）'}|GHCR 可核算占用<sup>1, 2</sup>${inventory.complete ? '' : '（不完整）'}|\n|---:|---:|\n`;
-  out += `|**${uploads.complete ? '' : '至少 '}${formatSize(uploads.bytes)}**|**${formatSize(inventory.totalBytes)}**|\n\n`;
-  if (incomplete) out += `> ⚠️ **统计不完整：** ${[...new Set([...inventory.issues, ...uploads.issues])].map(escape).join('；')}。\n\n`;
+  let out = '## GHCR 存储占用\n\n';
+  out += `|GHCR 可核算占用<sup>1, 2</sup>${inventory.complete ? '' : '（不完整）'}|\n|---:|\n`;
+  out += `|**${formatSize(inventory.totalBytes)}**|\n\n`;
+  out += `采集时间：${escape(report.startedAt)} 至 ${escape(report.measuredAt)}。\n\n`;
+  if (!inventory.complete) out += `> ⚠️ **统计不完整：** ${[...new Set(inventory.issues)].map(escape).join('；')}。\n\n`;
   out += '|存储内容²|实际占用|\n|---|---:|\n';
   for (const part of parts) out += `|${escape(part.label)}|${formatSize(part.bytes)}|\n`;
-  out += '\n|上传来源³|本次上传|\n|---|---:|\n';
-  for (const source of uploads.sources) out += `|${escape(source.label)}|${source.complete ? '' : '至少 '}${formatSize(source.bytes)}${source.complete ? '' : '（不完整）'}|\n`;
   // 主体只引用编号，固定注意事项置底并使用 GitHub 支持的小字标签。
   out += '\n<sub>¹ 存在不可观测占用：无可读取记录引用的孤立 blob、删除后的后台保留及中断上传临时数据无法完整核算，未计入上述占用，也不视为零。<br>';
-  out += '² 所有对象按内容摘要在整个包内去重，按 GHCR 实际保存格式计量；KB、MB、GB 按 1024 进位。<br>';
-  out += '³ 上传量记录 HTTP 客户端实际消费的请求体，包含失败重试，不含 HTTP/TLS 开销，不等于存储净增量；覆盖本轮已取得记录的各次运行尝试。</sub>\n';
+  out += '² 所有对象按内容摘要在整个包内去重，按 GHCR 实际保存格式计量；KB、MB、GB 按 1024 进位。</sub>\n';
+  return out;
+}
+
+export function renderUploadReport({uploads}) {
+  let out = '## 本次实际上传量\n\n';
+  out += `**${uploads.complete ? '' : '至少 '}${formatSize(uploads.bytes)}**${uploads.complete ? '' : '（不完整）'}\n\n`;
+  if (!uploads.complete) out += `> ⚠️ **上传计量不完整：** ${[...new Set(uploads.issues)].map(escape).join('；')}。\n\n`;
+  out += '|上传来源|本次上传|\n|---|---:|\n';
+  for (const source of uploads.sources) out += `|${escape(source.label)}|${source.complete ? '' : '至少 '}${formatSize(source.bytes)}${source.complete ? '' : '（不完整）'}|\n`;
+  out += '\n<sub>上传量记录 HTTP 客户端实际消费的请求体，包含失败重试，不含 HTTP/TLS 开销，不等于存储净增量；仅覆盖本工作流运行已取得记录的各次运行尝试。KB、MB、GB 按 1024 进位。</sub>\n';
   return out;
 }
