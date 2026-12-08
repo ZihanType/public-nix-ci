@@ -93,9 +93,9 @@
   {
     "name": "Decentraleyes",
     "id": "ldpochfccmkkmhdbclfhpagapcfdljkj",
-    "version": "3.0.2",
-    "url": "https://github.com/ZihanType/public-nix-ci/releases/download/extension-ldpochfccmkkmhdbclfhpagapcfdljkj-v3.0.2/ldpochfccmkkmhdbclfhpagapcfdljkj-3.0.2.crx",
-    "sha256": "sha256-LVu+9aNFEgFOVL8mJdCrR/YC5n4xr8fZQ2NpAnSj2hQ="
+    "version": "3.0.3",
+    "url": "https://github.com/ZihanType/public-nix-ci/releases/download/extension-ldpochfccmkkmhdbclfhpagapcfdljkj-v3.0.3/ldpochfccmkkmhdbclfhpagapcfdljkj-3.0.3.crx",
+    "sha256": "sha256-FpmEsOgaXWZD38D2F6Ca+axH1xCFyoma9CINnOqM108="
   },
   {
     "name": "SingleFile",
