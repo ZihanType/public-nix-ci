@@ -1,6 +1,6 @@
 # 修复 GHCR 存储统计的临时错误恢复与故障定位
 
-状态：修复已推送独立分支 `fix/ghcr-inventory-recovery`，远端回归通过，生产只读验收进行中。
+状态：修复已推送独立分支 `fix/ghcr-inventory-recovery`，远端回归及生产只读验收通过，交付 [PR #7](https://github.com/ZihanType/public-nix-ci/pull/7)。
 
 ## 已确认的边界
 
@@ -31,4 +31,8 @@
 - [修复前回归 48238772228](https://github.com/ZihanType/public-nix-ci/actions/runs/48238772228)：仅新增测试，原有 62 项通过、3 项按环境跳过，新增 7 项失败，确认覆盖缺陷。
 - [最终实现回归 48239448750](https://github.com/ZihanType/public-nix-ci/actions/runs/48239448750)：实现提交 `d920c9d`，78 项中 75 项通过、3 项按环境跳过、0 失败；运行保持 `deploy=false`。
 - 本机 `git diff --check` 及相关工作流 actionlint 通过；本机 actionlint 尚未识别既有 `concurrency.queue`，只忽略该已知字段诊断。
-- [生产只读统计 48239544901](https://github.com/ZihanType/public-nix-ci/actions/runs/48239544901)：使用实现提交 `d920c9d` 新建运行，待完成后核对机器报告。
+- [生产只读统计 48239544901](https://github.com/ZihanType/public-nix-ci/actions/runs/48239544901)：使用实现提交 `d920c9d` 新建运行，任务耗时 8 分 44 秒并成功；扫描区间为 2026-12-09 UTC 05:54:19.017–06:02:55.154，3904 个版本，可核算占用 13898637630 字节（12.94 GB）。机器报告 `complete=true`、`issues=[]`、`failures=[]`，分类之和等于总量，检查注解为零。
+
+与原失败报告比较，版本数和当前生产索引引用的 NAR 核算一致；本次多核实 515 字节、一个当前元数据对象。其他可读取 NAR 的 502 个对象、1629302911 字节恢复到 B 类，原不完整报告曾将它们保守归入 D 类。此次成功与临时读取故障的判断相符，但原异常已被旧实现丢弃，不能追认具体 HTTP 状态或断连原因。
+
+后续提交仅补文档验收记录，已验证的实现与测试保持为 `d920c9d`。
