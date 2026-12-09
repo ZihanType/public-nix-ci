@@ -45,3 +45,13 @@ test('上传 Summary 单独显示发送量、来源与缺失原因，并转义�
   assert.doesNotMatch(summary, /可核算占用|存储内容/);
   assert.ok(summary.indexOf('<sub>') > summary.indexOf('|GC'));
 });
+
+test('存储故障详情保留在机器报告和日志，Summary 仅显示转义后的概括', () => {
+  const summary = renderReport({startedAt:'start', measuredAt:'end', inventory:{
+    totalBytes:0, complete:false, categories:[], issues:['元数据|<失败>'],
+    failures:[{reference:'sha256:private-object', error:{message:'socket-details'}}],
+  }});
+  assert.match(summary, /统计不完整/);
+  assert.match(summary, /元数据&#124;&lt;失败&gt;/);
+  assert.doesNotMatch(summary, /private-object|socket-details/);
+});
