@@ -8,6 +8,42 @@ const hash = data => 'sha256:' + createHash('sha256').update(data).digest('hex')
 const ledgerKey = 'org.nixos.nixcache.upload-ledger.v1';
 const isMetadata = type => /^application\/vnd\.(nix\.cache\.(root|shard)\.v[78]|nixcache\.upload-ledger\.v1\+json)\+zstd$/.test(type ?? '');
 const isNar = type => type === 'application/vnd.nixcache.nar.v1';
+// NC-11 与已确认修复方案：每个请求总共三次尝试，沿用一秒、两秒退避及十秒服务端等待上限。
+const maxAttempts = 3;
+const transientStatuses = new Set([429, 502, 503, 504, 522, 524]);
+const transientCodes = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
+function transientError(error) {
+  const seen = new Set();
+  while (error && !seen.has(error)) {
+    seen.add(error);
+    if (transientCodes.has(error.code) || error.name === 'TimeoutError') return true;
+    if (error.name === 'TypeError' && ['fetch failed', 'terminated'].includes(error.message)) return true;
+    error = error.cause;
+  }
+  return false;
+}
+
+// Q2 要求日志与机器报告都可定位故障，但不保留认证、URL 或可注入 Actions 注解的控制字符。
+function safeText(value, secrets = []) {
+  // 先移除整个 URL，避免替换其中的令牌后留下签名查询参数。
+  let text = String(value).replace(/https?:\/\/[^\s<>"']+/gi, '<REDACTED_URL>');
+  for (const secret of [...secrets].filter(Boolean).sort((a, b) => b.length - a.length)) text = text.replaceAll(secret, '<REDACTED>');
+  return text.replace(/\b(Basic|Bearer)\s+[a-z0-9._~+/=-]+/gi, '$1 <REDACTED>')
+    .replace(/\b(?:gh[pousr]_[a-z0-9]+|github_pat_[a-z0-9_]+)/gi, '<REDACTED>')
+    .replace(/[\x00-\x1f\x7f]/g, ' ')
+    // 单条原因限制为 2048 字符，防止坏元数据把正文大量带入公开运行日志。
+    .slice(0, 2048);
+}
+function safeError(error, secrets = [], seen = new Set()) {
+  // 最多保留五层因果链，避免循环或恶意深层异常妨碍部分报告落盘。
+  if (!error || seen.has(error) || seen.size >= 5) return undefined;
+  seen.add(error);
+  const result = {name:safeText(error.name ?? 'Error', secrets), message:safeText(error.message ?? error, secrets)};
+  if (error.code !== undefined) result.code = safeText(error.code, secrets);
+  const cause = safeError(error.cause, secrets, seen);
+  if (cause) result.cause = cause;
+  return result;
+}
 // 与现有代理一样最多八路请求；统计预算限制错误部署时的扫描成本。
 const parallel = async (items, operation) => {
   let next = 0;
@@ -22,78 +58,112 @@ export function createInventoryClient(env, fetcher = fetch) {
   const [owner, name] = env.NIXCACHE_REPO.split('/');
   const repository = env.NIXCACHE_REPO + '/nix-cache';
   const apiBase = `https://api.github.com/${env.NIXCACHE_OWNER_TYPE === 'orgs' ? 'orgs' : 'users'}/${owner}/packages/container/${encodeURIComponent(name + '/nix-cache')}`;
+  const basic = Buffer.from('ZihanType:' + env.GITHUB_TOKEN).toString('base64');
+  const secrets = new Set([env.GITHUB_TOKEN, basic]);
   let token, requests = 0;
-  async function request(url, {method = 'GET', headers = {}} = {}) {
-    assert.ok(++requests <= 30_000, '达到统计请求预算，停止继续扫描');
-    if (requests % 1000 === 0 && env.GITHUB_ACTIONS === 'true') console.log(`GHCR 元数据及 HEAD 请求：已完成 ${requests} 次（不含 NAR 下载）`);
-    for (let attempt = 0; ; attempt++) {
-      let target = new URL(url), currentHeaders = {'Accept-Encoding':'identity', ...headers}, response;
-      for (let redirects = 0; ; redirects++) {
-        response = await fetcher(target, {method, headers:currentHeaders, redirect:'manual', signal:AbortSignal.timeout(90_000)});
-        if (![301,302,303,307,308].includes(response.status)) break;
-        const location = response.headers.get('location');
-        await response.body?.cancel();
-        assert.ok(location && redirects < 5, 'GHCR 重定向无效或过多');
-        const next = new URL(location, target);
-        assert.ok(next.protocol === 'https:' && !next.username && !next.password, '拒绝不安全的重定向');
-        if (target.origin !== next.origin) delete currentHeaders.Authorization;
-        target = next;
-      }
-      if (![429,502,503,504,522,524].includes(response.status) || attempt === 2) return response;
-      const wait = Math.min(10, Math.max(1, Number(response.headers.get('retry-after')) || attempt + 1));
-      await response.body?.cancel();
-      await new Promise(resolve => setTimeout(resolve, wait * 1000));
-    }
-  }
   // 元数据有界读取，阻止错误清单将 NAR 当元数据解压；实际 NAR 从不使用 GET。
   async function bytes(response) {
-    assert.equal(response.status, 200, '统计读取失败：HTTP ' + response.status);
     const limit = 64 * 1024 ** 2, parts = [];
     let size = 0;
     for await (const part of response.body) {
       size += part.length;
-      if (size > limit) { await response.body?.cancel().catch(() => {}); throw new Error('元数据超过统计读取上限'); }
+      if (size > limit) throw new Error('元数据超过统计读取上限');
       parts.push(part);
     }
     return Buffer.concat(parts);
   }
+  async function request(url, {method = 'GET', headers = {}, allowStatuses = []} = {}) {
+    for (let attempt = 1; ; attempt++) {
+      let response, signal, stage = 'request';
+      try {
+        let target = new URL(url), currentHeaders = {'Accept-Encoding':'identity', ...headers};
+        // 单次尝试的九十秒覆盖全部跳转和正文，重试时重新获取原始对象的跳转地址。
+        signal = AbortSignal.timeout(90_000);
+        for (let redirects = 0; ; redirects++) {
+          // 三万次预算计入重试和重定向的真实请求，避免恢复机制绕过扫描成本限制。
+          assert.ok(++requests <= 30_000, '达到统计请求预算，停止继续扫描');
+          if (requests % 1000 === 0 && env.GITHUB_ACTIONS === 'true') console.log(`GHCR 元数据及 HEAD 请求：已完成 ${requests} 次（不含 NAR 下载）`);
+          response = await fetcher(target, {method, headers:currentHeaders, redirect:'manual', signal});
+          if (![301,302,303,307,308].includes(response.status)) break;
+          const location = response.headers.get('location');
+          await response.body?.cancel();
+          assert.ok(location && redirects < 5, 'GHCR 重定向无效或过多');
+          const next = new URL(location, target);
+          assert.ok(next.protocol === 'https:' && !next.username && !next.password, '拒绝不安全的重定向');
+          if (target.origin !== next.origin) delete currentHeaders.Authorization;
+          target = next;
+        }
+        stage = 'response';
+        if (response.status !== 200 && !allowStatuses.includes(response.status)) throw new Error('统计读取失败：HTTP ' + response.status);
+        let data;
+        if (response.status === 200 && method === 'GET') {
+          stage = 'body';
+          data = await bytes(response);
+        } else await response.body?.cancel();
+        return {status:response.status, headers:response.headers, data, attempts:attempt};
+      } catch (caught) {
+        const error = caught instanceof Error ? caught : new Error(String(caught));
+        await response?.body?.cancel().catch(() => {});
+        const timedOut = signal?.aborted && signal.reason?.name === 'TimeoutError';
+        if (timedOut && !error.cause) error.cause = signal.reason;
+        const retryable = transientStatuses.has(response?.status) || timedOut || transientError(error);
+        if (!retryable || attempt === maxAttempts) throw Object.assign(error, {attempts:attempt, status:response?.status, stage});
+        const wait = Math.min(10, Math.max(1, Number(response?.headers.get('retry-after')) || attempt));
+        await new Promise(resolve => setTimeout(resolve, wait * 1000));
+      }
+    }
+  }
+  async function inspect(operation, reference, action) {
+    const context = {};
+    try { return await action(context); }
+    catch (error) {
+      const details = {operation, reference:typeof reference === 'string' ? safeText(reference, secrets) : reference, attempts:error.attempts ?? context.response?.attempts ?? 0,
+        status:error.status ?? context.response?.status, stage:error.stage ?? 'validation', error:safeError(error, secrets)};
+      throw Object.assign(new Error(details.error.message), {details});
+    }
+  }
   async function registry(path, method = 'GET', refresh = false) {
     if (!token || refresh) {
-      const response = await request('https://ghcr.io/token?' + new URLSearchParams({service:'ghcr.io', scope:`repository:${repository}:pull`}), {headers:{Authorization:'Basic ' + Buffer.from('ZihanType:' + env.GITHUB_TOKEN).toString('base64')}});
-      const auth = JSON.parse(await bytes(response));
+      const response = await request('https://ghcr.io/token?' + new URLSearchParams({service:'ghcr.io', scope:`repository:${repository}:pull`}), {headers:{Authorization:'Basic ' + basic}});
+      let auth;
+      try { auth = JSON.parse(response.data); }
+      catch { throw Object.assign(new SyntaxError('GHCR 读取令牌响应格式无效'), {attempts:response.attempts,status:response.status,stage:'validation'}); }
       token = auth.token ?? auth.access_token;
-      assert.ok(token, 'GHCR 未返回读取令牌');
+      assert.ok(typeof token === 'string' && token, 'GHCR 未返回读取令牌');
+      secrets.add(token);
     }
-    const response = await request(`https://ghcr.io/v2/${repository}/${path}`, {method, headers:{Authorization:'Bearer ' + token, Accept:'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json'}});
-    if (response.status === 401 && !refresh) { await response.body?.cancel(); return registry(path, method, true); }
+    const response = await request(`https://ghcr.io/v2/${repository}/${path}`, {method, allowStatuses:refresh ? [404] : [401,404], headers:{Authorization:'Bearer ' + token, Accept:'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json'}});
+    if (response.status === 401) return registry(path, method, true);
     return response;
   }
   return {
-    async versions(page) {
-      const response = await request(apiBase + `/versions?state=active&per_page=100&page=${page}`, {headers:{Authorization:'Bearer ' + env.GITHUB_TOKEN, Accept:'application/vnd.github+json'}});
+    versions(page) { return inspect('versions', page, async context => {
+      const response = context.response = await request(apiBase + `/versions?state=active&per_page=100&page=${page}`, {headers:{Authorization:'Bearer ' + env.GITHUB_TOKEN, Accept:'application/vnd.github+json'}});
       const remaining = response.headers.get('x-ratelimit-remaining');
       assert.ok(remaining === null || Number(remaining) >= 100, '保留 GitHub API 配额，统计提前结束');
-      const result = JSON.parse(await bytes(response));
+      const result = JSON.parse(response.data);
       assert.ok(Array.isArray(result));
       return result;
-    },
-    async manifest(reference) {
+    }); },
+    manifest(reference) { return inspect('manifest', reference, async context => {
       assert.ok(reference === 'cache-index' || digestPattern.test(reference), '无效清单摘要');
-      const response = await registry('manifests/' + reference);
-      if (response.status === 404) { await response.body?.cancel(); return null; }
-      const data = await bytes(response), digest = hash(data);
+      const response = context.response = await registry('manifests/' + reference);
+      if (response.status === 404) return null;
+      const data = response.data, digest = hash(data);
       if (reference !== 'cache-index') assert.equal(digest, reference, '清单摘要不匹配');
       return {digest, size:data.length, data:JSON.parse(data)};
-    },
-    async metadata(digest) {
+    }); },
+    metadata(digest) { return inspect('metadata', digest, async context => {
       assert.match(digest, digestPattern);
-      const data = await bytes(await registry('blobs/' + digest));
+      const response = context.response = await registry('blobs/' + digest);
+      assert.equal(response.status, 200, '统计读取失败：HTTP ' + response.status);
+      const data = response.data;
       assert.equal(hash(data), digest, '元数据摘要不匹配');
       return {size:data.length, data:JSON.parse(zstdDecompressSync(data, {maxOutputLength:64 * 1024 ** 2}))};
-    },
-    async blobSize(digest) {
+    }); },
+    blobSize(digest) { return inspect('blobSize', digest, async context => {
       assert.match(digest, digestPattern);
-      const response = await registry('blobs/' + digest, 'HEAD');
+      const response = context.response = await registry('blobs/' + digest, 'HEAD');
       if (response.status === 404) return null;
       assert.equal(response.status, 200, '对象存在性核实失败：HTTP ' + response.status);
       const length = response.headers.get('content-length');
@@ -101,22 +171,30 @@ export function createInventoryClient(env, fetcher = fetch) {
       const size = Number(length);
       assert.ok(Number.isSafeInteger(size) && size >= 0);
       return size;
-    },
+    }); },
   };
 }
 
 export async function scanInventory(client) {
   const objects = new Map(), activeNars = new Set(), narCandidates = new Set();
-  const processed = new Set(), pending = [], issues = new Set();
+  const processed = new Set(), pending = [], issues = new Set(), failures = [];
   const requiredManifests = new Map(), missingManifests = new Set();
   let currentGraphComplete = true;
   const issue = (message, current = false) => { issues.add(message); if (current) currentGraphComplete = false; };
+  function failure(message, context, error = new Error(message)) {
+    issue(message, context.current === true);
+    const details = error.details;
+    const record = {...context, reason:message, attempts:details?.attempts ?? null, status:details?.status,
+      stage:details?.stage ?? 'validation', error:safeError(details?.error ?? error)};
+    failures.push(record);
+    console.log('[GHCR 统计失败] ' + JSON.stringify(record));
+  }
   function remember(digest, size, current, nar = false, exact = false) {
     assert.match(digest, digestPattern);
     assert.ok(Number.isSafeInteger(size) && size >= 0, '对象缺少有效保存大小');
     const old = objects.get(digest);
     if (old && old.size !== size) {
-      issue('同一摘要的大小声明不一致，优先使用已读取的实际大小', current);
+      failure('同一摘要的大小声明不一致，优先使用已读取的实际大小', {phase:'size-verification', operation:'remember', reference:digest, current}, new Error(`声明大小 ${size} 与已记录大小 ${old.size} 不同`));
       if (old.exact && !exact) size = old.size;
     }
     objects.set(digest, {size, current:current || old?.current || false, nar:nar || old?.nar || false, exact:exact || old?.exact || false});
@@ -146,7 +224,7 @@ export async function scanInventory(client) {
       const nar = isNar(descriptor.mediaType);
       remember(descriptor.digest, descriptor.size, current, nar);
       if (isMetadata(descriptor.mediaType)) enqueue('metadata', descriptor.digest, current);
-      else if (/nix.*(root|shard|index|ledger)/.test(descriptor.mediaType ?? '') && !nar) issue('存在暂不支持解析的缓存元数据格式', current);
+      else if (/nix.*(root|shard|index|ledger)/.test(descriptor.mediaType ?? '') && !nar) failure('存在暂不支持解析的缓存元数据格式', {phase:current ? 'production-metadata' : 'history-metadata', operation:'manifest', reference:record.digest, current}, new Error('不支持的元数据类型：' + descriptor.mediaType));
     }
     if (data.annotations?.[ledgerKey]) enqueue('manifest', data.annotations[ledgerKey], current);
   }
@@ -175,7 +253,9 @@ export async function scanInventory(client) {
           if (!record) { missingManifests.add(task.digest); return; }
           if (task.kind === 'manifest') manifest(record, task.current);
           else metadata(record, task.digest, task.current);
-        } catch { issue('部分元数据读取或校验失败', task.current); }
+        } catch (error) {
+          failure('部分元数据读取或校验失败', {phase:task.current ? 'production-metadata' : 'history-metadata', operation:task.kind, reference:task.digest, current:task.current}, error);
+        }
       });
     }
   }
@@ -187,15 +267,15 @@ export async function scanInventory(client) {
       const size = await client.blobSize(digest);
       if (size === null) {
         objects.delete(digest);
-        if (activeNars.has(digest)) issue('当前生产索引引用的部分 NAR 已不可读取', true);
+        if (activeNars.has(digest)) failure('当前生产索引引用的部分 NAR 已不可读取', {phase:'nar-size', operation:'blobSize', reference:digest, current:true}, Object.assign(new Error('NAR 不存在'), {details:{status:404,stage:'response'}}));
         return;
       }
       remember(digest, size, false, true, true);
       verifiedNars.add(digest);
-    } catch {
+    } catch (error) {
       // 无法 HEAD 核实的对象不冒用历史条目中声明的大小。
       objects.delete(digest);
-      issue('部分 NAR 保存大小未能核实', activeNars.has(digest));
+      failure('部分 NAR 保存大小未能核实', {phase:'nar-size', operation:'blobSize', reference:digest, current:activeNars.has(digest)}, error);
     }
     });
   }
@@ -206,41 +286,43 @@ export async function scanInventory(client) {
     processed.add('manifest' + initial.digest);
     manifest(initial, true);
     await drain();
-  } catch { issue('生产索引读取不完整', true); }
+  } catch (error) { failure('生产索引读取不完整', {phase:'production-index', operation:'manifest', reference:'cache-index', current:true}, error); }
   // 先核实生产引用，历史扫描达到预算时仍保留可靠的当前占用。
   await verifyNars();
   const versionNames = [];
-  let firstPage;
+  let firstPage, page = 1;
   try {
-    for (let page = 1; page <= 200; page++) {
+    for (; page <= 200; page++) {
       const versions = await client.versions(page);
       if (page === 1) firstPage = versions.map(item => item.name).join(',');
       for (const version of versions) { versionNames.push(version.name); enqueue('manifest', version.name, false); }
       if (versions.length < 100) break;
       assert.ok(page < 200, '达到包版本统计上限');
     }
-  } catch { issue('GHCR 包版本未完整枚举'); }
+  } catch (error) { failure('GHCR 包版本未完整枚举', {phase:'versions', operation:'versions', reference:page, current:null}, error); }
   await drain();
   // 同一摘要可能先由历史账本发现，随后又被索引或活跃版本要求；遍历完成后统一判定。
   for (const digest of missingManifests) {
-    if (requiredManifests.has(digest)) issue('部分清单在扫描期间不可读取', requiredManifests.get(digest));
+    if (requiredManifests.has(digest)) failure('部分清单在扫描期间不可读取', {phase:requiredManifests.get(digest) ? 'production-metadata' : 'history-metadata', operation:'manifest', reference:digest, current:requiredManifests.get(digest)}, Object.assign(new Error('清单不存在'), {details:{status:404,stage:'response'}}));
   }
   await verifyNars();
   // 配置及不解码的其他 layer 同样用 HEAD 核实，不能把声明大小误当成实际保存大小。
   await parallel([...objects].filter(([, object]) => !object.nar && !object.exact), async ([digest, object]) => {
     try {
       const size = await client.blobSize(digest);
-      if (size === null) { objects.delete(digest); issue('部分声明的对象已不可读取', object.current); }
+      if (size === null) { objects.delete(digest); failure('部分声明的对象已不可读取', {phase:'other-size', operation:'blobSize', reference:digest, current:object.current}, Object.assign(new Error('对象不存在'), {details:{status:404,stage:'response'}})); }
       else remember(digest, size, object.current, false, true);
-    } catch { objects.delete(digest); issue('部分其他对象的保存大小未能核实', object.current); }
+    } catch (error) { objects.delete(digest); failure('部分其他对象的保存大小未能核实', {phase:'other-size', operation:'blobSize', reference:digest, current:object.current}, error); }
   });
   // 历史清单可能重新声明已删除的 NAR，不能凭旧声明把它重新计入。
   for (const digest of checkedNars) if (!verifiedNars.has(digest)) objects.delete(digest);
   try {
     const latest = await client.manifest('cache-index');
-    if (initial?.digest !== latest?.digest) issue('扫描期间生产索引发生变更，报告基于扫描开始的索引');
-    if ((await client.versions(1)).map(item => item.name).join(',') !== firstPage) issue('扫描期间包版本发生变更');
-  } catch { issue('未能核实扫描期间的版本一致性'); }
+    if (initial?.digest !== latest?.digest) failure('扫描期间生产索引发生变更，报告基于扫描开始的索引', {phase:'consistency', operation:'manifest', reference:'cache-index', current:null});
+  } catch (error) { failure('未能核实扫描期间的版本一致性', {phase:'consistency', operation:'manifest', reference:'cache-index', current:null}, error); }
+  try {
+    if ((await client.versions(1)).map(item => item.name).join(',') !== firstPage) failure('扫描期间包版本发生变更', {phase:'consistency', operation:'versions', reference:1, current:null});
+  } catch (error) { failure('未能核实扫描期间的版本一致性', {phase:'consistency', operation:'versions', reference:1, current:null}, error); }
   const categories = [
     {id:'A', label:'当前生产索引引用的 NAR', bytes:0, objects:0},
     {id:'B', label:'其他可读取 NAR（历史、待删除或尚未发布）', bytes:0, objects:0},
@@ -252,5 +334,5 @@ export async function scanInventory(client) {
     categories[index].bytes += object.size;
     categories[index].objects++;
   }
-  return {totalBytes:categories.reduce((sum, part) => sum + part.bytes, 0), categories, complete:issues.size === 0, issues:[...issues], versions:versionNames.length};
+  return {totalBytes:categories.reduce((sum, part) => sum + part.bytes, 0), categories, complete:issues.size === 0, issues:[...issues], failures, versions:versionNames.length};
 }

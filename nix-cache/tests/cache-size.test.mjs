@@ -342,7 +342,7 @@ test('故障详情与日志移除凭据、认证头、签名 URL 和控制字符
   t.mock.method(console, 'log', line => logs.push(line));
   const fake = async (input, options) => {
     if (new URL(input).origin === 'https://cdn.example') {
-      throw new TypeError(`fetch failed ${secret} ${basic} Bearer ${token} https://cdn.example/blob?sig=private-signature\n::error::untrusted`, {cause:Object.assign(new Error('socket closed'),{code:'ECONNRESET'})});
+      throw new TypeError(`fetch failed ${secret} ${basic} Bearer ${token} https://cdn.example/${token}?sig=private-signature\n::error::untrusted`, {cause:Object.assign(new Error('socket closed'),{code:'ECONNRESET'})});
     }
     return f.fake(input, options);
   };
@@ -353,4 +353,48 @@ test('故障详情与日志移除凭据、认证头、签名 URL 和控制字符
   for (const sensitive of [secret, token, basic, 'private-signature', 'https://cdn.example']) assert.ok(!serialized.includes(sensitive), sensitive);
   assert.match(serialized, /REDACTED/);
   assert.ok(report.failures.every(item => !item.error.message.includes('\n')));
+});
+
+test('临时正文错误恢复后，完整扫描结果与无故障核算一致且不下载 NAR', async t => {
+  immediateRetries(t);
+  const f = fixture(), digest = [...f.blobs.keys()][0];
+  let attempts = 0;
+  const fake = async (input, options) => {
+    const url = new URL(input);
+    if (url.origin === 'https://cdn.example' && url.pathname === '/' + digest && ++attempts <= 2) {
+      return new Response(new ReadableStream({start(controller){controller.error(new TypeError('terminated'));}}));
+    }
+    return f.fake(input, options);
+  };
+  const report = await scanInventory(createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, fake));
+  const expected = [...f.manifests.values(), ...f.blobs.values()].reduce((sum, bytes) => sum + bytes.length, 3072);
+  assert.equal(attempts, 3);
+  assert.equal(report.complete, true, report.issues.join(';'));
+  assert.equal(report.totalBytes, expected);
+  assert.deepEqual(report.failures, []);
+  assert.equal(f.narGets, 0);
+});
+
+test('HTTP 临时故障和正文断流耗尽时保留三次尝试、状态与读取阶段', async t => {
+  immediateRetries(t);
+  for (const mode of ['status', 'body']) {
+    const f = fixture(), digest = [...f.blobs.keys()][0];
+    let attempts = 0;
+    const fake = async (input, options) => {
+      if (new URL(input).origin === 'https://cdn.example' && new URL(input).pathname === '/' + digest) {
+        attempts++;
+        return mode === 'status' ? new Response(null, {status:503})
+          : new Response(new ReadableStream({start(controller){controller.error(new TypeError('terminated'));}}));
+      }
+      return f.fake(input, options);
+    };
+    const report = await scanInventory(createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, fake));
+    assert.equal(report.complete, false);
+    assert.equal(attempts, 3);
+    const failure = report.failures.find(item => item.reference === digest);
+    assert.equal(failure.operation, 'metadata');
+    assert.equal(failure.attempts, 3);
+    assert.equal(failure.status, mode === 'status' ? 503 : 200);
+    assert.equal(failure.stage, mode === 'status' ? 'response' : 'body');
+  }
 });
