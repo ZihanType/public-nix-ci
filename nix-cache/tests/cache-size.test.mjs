@@ -189,3 +189,168 @@ test('独立统计 CLI 在采集失败时返回失败并保留部分报告', () 
     assert.match(result.stdout, /::error::存储统计不完整/);
   } finally { rmSync(directory, {recursive:true, force:true}); }
 });
+
+// 本次修复要求有限重试；替换退避时钟，保留真实请求与响应体处理路径。
+function immediateRetries(t) {
+  const waits = [];
+  t.mock.method(globalThis, 'setTimeout', (callback, milliseconds) => {
+    waits.push(milliseconds);
+    queueMicrotask(callback);
+  });
+  return waits;
+}
+const resetError = () => new TypeError('fetch failed', {cause:Object.assign(new Error('connection reset'), {code:'ECONNRESET'})});
+
+test('统计的鉴权、版本枚举、清单、元数据及 HEAD 均能有限恢复连接失败', async t => {
+  const waits = immediateRetries(t);
+  for (const operation of ['token', 'versions', 'manifest', 'metadata', 'blobSize']) {
+    const f = fixture(), metadata = [...f.blobs.keys()][0];
+    let attempts = 0;
+    const fake = async (input, options) => {
+      const url = new URL(input);
+      const target = operation === 'token' ? url.pathname === '/token'
+        : operation === 'versions' ? url.origin === 'https://api.github.com'
+        : operation === 'manifest' ? url.pathname.endsWith('/manifests/cache-index')
+        : operation === 'metadata' ? url.origin === 'https://cdn.example'
+        : options.method === 'HEAD';
+      if (target && ++attempts <= 2) throw resetError();
+      return f.fake(input, options);
+    };
+    const client = createInventoryClient({NIXCACHE_REPO:'fixture/cache', GITHUB_TOKEN:'secret'}, fake);
+    waits.length = 0;
+    if (operation === 'versions') assert.equal((await client.versions(1)).length, 2);
+    else if (operation === 'metadata') assert.ok((await client.metadata(metadata)).data.entries);
+    else if (operation === 'blobSize') assert.equal(await client.blobSize(f.shared), 2048);
+    else assert.equal((await client.manifest('cache-index')).digest, f.top);
+    assert.equal(attempts, 3, operation);
+    assert.deepEqual(waits, [1000, 2000], operation);
+  }
+});
+
+test('元数据正文中断重新请求原始对象，重新获取重定向且跨域不携带认证', async t => {
+  const waits = immediateRetries(t), f = fixture(), digest = [...f.blobs.keys()][0];
+  let attempts = 0, redirects = 0;
+  const fake = async (input, options) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('/blobs/' + digest)) {
+      redirects++;
+      return new Response(null, {status:307, headers:{Location:`https://cdn.example/${digest}?sig=${redirects}`}});
+    }
+    if (url.origin === 'https://cdn.example') {
+      assert.equal(options.headers.Authorization, undefined);
+      if (++attempts <= 2) return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(Buffer.from('partial')); },
+        pull(controller) { controller.error(new TypeError('terminated', {cause:resetError()})); },
+      }));
+    }
+    return f.fake(input, options);
+  };
+  const record = await createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, fake).metadata(digest);
+  assert.ok(record.data.entries);
+  assert.equal(attempts, 3);
+  assert.equal(redirects, 3);
+  assert.deepEqual(waits, [1000, 2000]);
+});
+
+test('HTTP 临时错误与超时共用三次尝试，重试前释放响应并遵守 Retry-After 上限', async t => {
+  const waits = immediateRetries(t), f = fixture();
+  let attempts = 0, cancelled = false;
+  const fake = async (input, options) => {
+    if (new URL(input).pathname.endsWith('/manifests/cache-index')) {
+      if (++attempts === 1) return new Response(new ReadableStream({cancel(){cancelled = true;}}), {status:503, headers:{'Retry-After':'999'}});
+      assert.ok(cancelled);
+      if (attempts === 2) throw new DOMException('request timed out', 'TimeoutError');
+    }
+    return f.fake(input, options);
+  };
+  const record = await createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, fake).manifest('cache-index');
+  assert.equal(record.digest, f.top);
+  assert.equal(attempts, 3);
+  assert.deepEqual(waits, [10000, 2000]);
+});
+
+test('连接错误耗尽后报告生产阶段、操作、摘要、次数及原始错误码', async t => {
+  immediateRetries(t);
+  const f = fixture(), digest = JSON.parse(f.manifests.get(f.top)).manifests[0].digest;
+  let attempts = 0;
+  const fake = async (input, options) => {
+    if (new URL(input).pathname.endsWith('/manifests/' + digest)) { attempts++; throw resetError(); }
+    return f.fake(input, options);
+  };
+  const report = await scanInventory(createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, fake));
+  assert.equal(attempts, 3);
+  assert.equal(report.complete, false);
+  assert.ok(report.totalBytes > 0);
+  const failure = report.failures.find(item => item.reference === digest);
+  assert.equal(failure.phase, 'production-metadata');
+  assert.equal(failure.operation, 'manifest');
+  assert.equal(failure.current, true);
+  assert.equal(failure.attempts, 3);
+  assert.equal(failure.stage, 'request');
+  assert.equal(failure.error.cause.code, 'ECONNRESET');
+});
+
+test('权限错误仅尝试一次，HTTP 状态与历史归属写入机器报告和脱敏日志', async t => {
+  immediateRetries(t);
+  const f = retiredLedgerFixture({missingStatus:403}), logs = [];
+  t.mock.method(console, 'log', line => logs.push(line));
+  let attempts = 0;
+  const fake = async (input, options) => {
+    if (new URL(input).pathname.endsWith('/manifests/' + f.missing)) attempts++;
+    return f.fake(input, options);
+  };
+  const report = await scanInventory(createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, fake));
+  assert.equal(report.complete, false);
+  assert.equal(attempts, 1);
+  const failure = report.failures.find(item => item.reference === f.missing);
+  assert.equal(failure.phase, 'history-metadata');
+  assert.equal(failure.current, false);
+  assert.equal(failure.status, 403);
+  assert.equal(failure.attempts, 1);
+  assert.ok(logs.some(line => line.includes(f.missing) && line.includes('403')));
+});
+
+test('摘要、解压及 JSON 校验失败不重试，并保留安全的异常详情', async t => {
+  const waits = immediateRetries(t);
+  for (const mode of ['digest', 'zstd', 'json']) {
+    const f = fixture();
+    const bytes = mode === 'json' ? zstdCompressSync(Buffer.from('{broken-json')) : Buffer.from('not-zstd');
+    const digest = mode === 'digest' ? hash('different-content') : hash(bytes);
+    let attempts = 0;
+    const fake = async (input, options) => {
+      if (new URL(input).pathname.endsWith('/blobs/' + digest)) { attempts++; return new Response(bytes); }
+      return f.fake(input, options);
+    };
+    await assert.rejects(createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, fake).metadata(digest), error => {
+      assert.equal(error.details.operation, 'metadata');
+      assert.equal(error.details.reference, digest);
+      assert.equal(error.details.attempts, 1);
+      assert.equal(error.details.status, 200);
+      assert.equal(error.details.stage, 'validation');
+      assert.ok(error.details.error.message);
+      return true;
+    });
+    assert.equal(attempts, 1, mode);
+  }
+  assert.deepEqual(waits, []);
+});
+
+test('故障详情与日志移除凭据、认证头、签名 URL 和控制字符', async t => {
+  immediateRetries(t);
+  const f = fixture(), logs = [], secret = 'fixture-private-secret', token = 'fixture-token';
+  const basic = Buffer.from('ZihanType:' + secret).toString('base64');
+  t.mock.method(console, 'log', line => logs.push(line));
+  const fake = async (input, options) => {
+    if (new URL(input).origin === 'https://cdn.example') {
+      throw new TypeError(`fetch failed ${secret} ${basic} Bearer ${token} https://cdn.example/blob?sig=private-signature\n::error::untrusted`, {cause:Object.assign(new Error('socket closed'),{code:'ECONNRESET'})});
+    }
+    return f.fake(input, options);
+  };
+  const report = await scanInventory(createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:secret}, fake));
+  assert.equal(report.complete, false);
+  assert.ok(report.failures.length > 0);
+  const serialized = JSON.stringify(report.failures) + logs.join('');
+  for (const sensitive of [secret, token, basic, 'private-signature', 'https://cdn.example']) assert.ok(!serialized.includes(sensitive), sensitive);
+  assert.match(serialized, /REDACTED/);
+  assert.ok(report.failures.every(item => !item.error.message.includes('\n')));
+});
