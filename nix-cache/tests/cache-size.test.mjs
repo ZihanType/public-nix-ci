@@ -398,3 +398,48 @@ test('HTTP 临时故障和正文断流耗尽时保留三次尝试、状态与读
     assert.equal(failure.stage, mode === 'status' ? 'response' : 'body');
   }
 });
+
+test('证书错误与不安全跳转属于确定性错误，不能因外层 fetch failed 而重试', async t => {
+  const waits = immediateRetries(t);
+  for (const mode of ['certificate', 'redirect']) {
+    let attempts = 0;
+    const f = fixture();
+    const fake = async (input, options) => {
+      if (new URL(input).pathname.endsWith('/manifests/cache-index')) {
+        attempts++;
+        if (mode === 'redirect') return new Response(null, {status:307,headers:{Location:'http://insecure.example/manifest'}});
+        throw new TypeError('fetch failed', {cause:Object.assign(new Error('certificate expired'), {code:'CERT_HAS_EXPIRED'})});
+      }
+      return f.fake(input, options);
+    };
+    await assert.rejects(createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, fake).manifest('cache-index'));
+    assert.equal(attempts, 1, mode);
+  }
+  assert.deepEqual(waits, []);
+});
+
+test('单次尝试的截止时间覆盖正文；正文 AbortError 能按实际超时原因重试', async t => {
+  immediateRetries(t);
+  const f = fixture(), digest = [...f.blobs.keys()][0], controllers = new Map();
+  t.mock.method(AbortSignal, 'timeout', milliseconds => {
+    assert.equal(milliseconds, 90_000);
+    const controller = new AbortController();
+    controllers.set(controller.signal, controller);
+    return controller.signal;
+  });
+  let attempts = 0, originalSignal;
+  const fake = async (input, options) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('/blobs/' + digest)) originalSignal = options.signal;
+    if (url.origin === 'https://cdn.example') {
+      assert.equal(options.signal, originalSignal);
+      if (++attempts <= 2) return new Response(new ReadableStream({start(stream) {
+        options.signal.addEventListener('abort', () => stream.error(new DOMException('body aborted', 'AbortError')), {once:true});
+        queueMicrotask(() => controllers.get(options.signal).abort(new DOMException('deadline reached', 'TimeoutError')));
+      }}));
+    }
+    return f.fake(input, options);
+  };
+  assert.ok((await createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, fake).metadata(digest)).data.entries);
+  assert.equal(attempts, 3);
+});

@@ -14,13 +14,16 @@ const transientStatuses = new Set([429, 502, 503, 504, 522, 524]);
 const transientCodes = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
 function transientError(error) {
   const seen = new Set();
+  let transport = false;
   while (error && !seen.has(error)) {
     seen.add(error);
-    if (transientCodes.has(error.code) || error.name === 'TimeoutError') return true;
-    if (error.name === 'TypeError' && ['fetch failed', 'terminated'].includes(error.message)) return true;
+    // fetch failed 也可能由证书或配置错误引起；有具体错误码时按原因判定。
+    if (error.name === 'TimeoutError') return true;
+    if (error.code !== undefined) return transientCodes.has(error.code);
+    if (error.name === 'TypeError' && ['fetch failed', 'terminated'].includes(error.message)) transport = true;
     error = error.cause;
   }
-  return false;
+  return transport;
 }
 
 // Q2 要求日志与机器报告都可定位故障，但不保留认证、URL 或可注入 Actions 注解的控制字符。
