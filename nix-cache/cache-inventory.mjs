@@ -131,8 +131,9 @@ export function createInventoryClient(env, fetcher = fetch) {
       let auth;
       try { auth = JSON.parse(response.data); }
       catch { throw Object.assign(new SyntaxError('GHCR 读取令牌响应格式无效'), {attempts:response.attempts,status:response.status,stage:'validation'}); }
-      token = auth.token ?? auth.access_token;
-      assert.ok(typeof token === 'string' && token, 'GHCR 未返回读取令牌');
+      const received = auth?.token ?? auth?.access_token;
+      if (typeof received !== 'string' || !received) throw Object.assign(new Error('GHCR 未返回读取令牌'), {attempts:response.attempts,status:response.status,stage:'validation'});
+      token = received;
       secrets.add(token);
     }
     const response = await request(`https://ghcr.io/v2/${repository}/${path}`, {method, allowStatuses:refresh ? [404] : [401,404], headers:{Authorization:'Bearer ' + token, Accept:'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json'}});

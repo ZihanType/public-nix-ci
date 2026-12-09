@@ -443,3 +443,24 @@ test('单次尝试的截止时间覆盖正文；正文 AbortError 能按实际�
   assert.ok((await createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, fake).metadata(digest)).data.entries);
   assert.equal(attempts, 3);
 });
+
+test('令牌响应校验失败只请求一次，保留状态与次数且不输出响应内容', async t => {
+  const waits = immediateRetries(t);
+  for (const body of ['{broken unparseable-private-token', 'null', '{}']) {
+    let attempts = 0;
+    const fake = async input => {
+      assert.equal(new URL(input).pathname, '/token');
+      attempts++;
+      return new Response(body);
+    };
+    await assert.rejects(createInventoryClient({NIXCACHE_REPO:'fixture/cache',GITHUB_TOKEN:'secret'}, fake).manifest('cache-index'), error => {
+      assert.equal(error.details.attempts, 1);
+      assert.equal(error.details.status, 200);
+      assert.equal(error.details.stage, 'validation');
+      assert.ok(!JSON.stringify(error.details).includes('unparseable-private-token'));
+      return true;
+    });
+    assert.equal(attempts, 1);
+  }
+  assert.deepEqual(waits, []);
+});
