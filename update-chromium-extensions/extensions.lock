@@ -100,9 +100,9 @@
   {
     "name": "SingleFile",
     "id": "mpiodijhokgodhhofbcjdecpffjipkle",
-    "version": "1.45.0",
-    "url": "https://github.com/ZihanType/public-nix-ci/releases/download/extension-mpiodijhokgodhhofbcjdecpffjipkle-v1.45.0/mpiodijhokgodhhofbcjdecpffjipkle-1.45.0.crx",
-    "sha256": "sha256-Fd5Tpnr21430vO+LRndBxQvrQh/aWhTBrKN0RZfVkZQ="
+    "version": "1.46.0",
+    "url": "https://github.com/ZihanType/public-nix-ci/releases/download/extension-mpiodijhokgodhhofbcjdecpffjipkle-v1.46.0/mpiodijhokgodhhofbcjdecpffjipkle-1.46.0.crx",
+    "sha256": "sha256-YT/7zyW/UAH55AWUHb5A5YoMCxHRQktKHJyamkUG8mI="
   },
   {
     "name": "C/C++ DevTools Support (DWARF)",
