@@ -53,3 +53,34 @@ test('线上 narinfo 不能把 NAR 访问引向另一个服务', async () => {
   assert.equal(context.calls.length, 5);
   assert.ok(context.calls.every(call => call.url.origin === base));
 });
+
+test('两个平台的直链上线验收增加一次认证 NAR 请求，不跟随或记录签名地址', async () => {
+  const context = fixture();
+  const fetcher = async (url, options) => {
+    if (url.pathname.startsWith('/nar/') && options.headers.Authorization === credential) {
+      context.calls.push({ url, options });
+      return new Response(null, { status: 307, headers: {
+        Location: 'https://pkg-containers.githubusercontent.com/blob?sig=fixture',
+        'Cache-Control': 'private, no-store',
+      } });
+    }
+    return context.fetcher(url, options);
+  };
+  assert.equal(await checkWorker(probe, { base, credential, delivery: 'redirect', fetcher }), probe.narinfo_meta.store_path);
+  assert.equal(context.calls.length, 7);
+  assert.ok(context.calls.every(call => call.url.origin === base && call.options.redirect === 'manual'));
+});
+
+test('直链验收拒绝代理正文响应与不安全的下载目标，不用成功元数据掩盖部署错误', async () => {
+  for (const target of [null, 'https://evil.example/blob?sig=fixture']) {
+    const context = fixture();
+    await assert.rejects(checkWorker(probe, { base, credential, delivery: 'redirect', fetcher: (url, options) => {
+      if (url.pathname.startsWith('/nar/') && options.headers.Authorization === credential) {
+        return new Response(null, { status: target ? 307 : 200, headers: {
+          ...(target ? { Location: target } : {}), 'Cache-Control': 'private, no-store',
+        } });
+      }
+      return context.fetcher(url, options);
+    } }));
+  }
+});

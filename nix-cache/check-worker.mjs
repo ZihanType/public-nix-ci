@@ -1,9 +1,11 @@
-// 线上 Worker 只检查一个无运行时依赖的小探针，每个平台固定六次 fetch，不自动重试。
+// 每个平台只检查一个无依赖小探针；代理模式六次请求，直链模式多检查一次 307。
 import assert from 'node:assert/strict';
+import { isNarRedirect } from './worker-nar-redirect.mjs';
 
 export const maxProbeBytes = 64 * 1024; // 上限 64KiB，拒绝误用系统闭包或大 NAR。
 
-export async function checkWorker(probe, { base, credential, fetcher = fetch }) {
+export async function checkWorker(probe, { base, credential, delivery = 'proxy', fetcher = fetch }) {
+  assert.ok(['proxy', 'redirect'].includes(delivery), '未知 NAR 下载模式');
   base = new URL(base);
   assert.equal(base.protocol, 'https:');
   assert.match(base.hostname, /^nixcache\.[a-z0-9-]+\.workers\.dev$/);
@@ -46,5 +48,13 @@ export async function checkWorker(probe, { base, credential, fetcher = fetch }) 
   const narURL = new URL(location, base);
   assert.equal(narURL.origin, base.origin, 'NAR 不得绕过 Worker 认证');
   await denied(narURL.pathname);
+  if (delivery === 'redirect') {
+    // 不跟随签名地址、不输出其查询串；后续 nix copy 才读取探针正文并验签。
+    const redirected = await request(narURL.pathname, credential);
+    await redirected.body?.cancel();
+    assert.equal(redirected.status, 307, '直链模式必须在认证后返回 307');
+    assert.equal(redirected.headers.get('Cache-Control'), 'private, no-store');
+    assert.ok(isNarRedirect(redirected.headers.get('Location')), 'NAR 下载目标不符合限制');
+  }
   return path;
 }

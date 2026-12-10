@@ -1,8 +1,10 @@
+import { isNarRedirect } from './worker-nar-redirect.mjs';
+
 // 一个公开地址查询两个隔离的平台索引，官方依赖只回退到固定的官方缓存。
 export async function routeCache(request, env, upstreamFetch = fetch) {
   const bindings = [env.DARWIN_CACHE, env.LINUX_CACHE];
   if (bindings.some(binding => !binding?.fetch)) return new Response('Cache services unavailable\n', { status: 503 });
-  const internal = new Request(request);
+  const internal = new Request(request, { redirect: 'manual' });
   internal.headers.set('Authorization', env.NIXCACHE_CLIENT_AUTH);
   const results = await Promise.allSettled(bindings.map(binding => binding.fetch(new Request(internal))));
   const responses = results.map(result => result.status === 'fulfilled' ? result.value : new Response(null, { status: 502 }));
@@ -15,13 +17,14 @@ export async function routeCache(request, env, upstreamFetch = fetch) {
     })));
     return Response.json({ platforms });
   }
-  const selected = responses.find(response => response.ok);
+  const isNar = /^\/nar\/[A-Za-z0-9._+-]+$/.test(path);
+  const selected = responses.find(response => response.ok
+    || (isNar && response.status === 307 && isNarRedirect(response.headers.get('Location'))));
   await Promise.allSettled(responses.filter(response => response !== selected).map(response => response.body?.cancel()));
   if (selected) return selected;
   // 任何内部错误都保留为错误，不能误报成缓存不存在。
   if (responses.some(response => response.status !== 404)) return new Response('Cache service unavailable\n', { status: 502 });
   const isNarinfo = /^\/[0123456789abcdfghijklmnpqrsvwxyz]{32}\.narinfo$/.test(path);
-  const isNar = /^\/nar\/[A-Za-z0-9._+-]+$/.test(path);
   if (isNarinfo || isNar) {
     const headers = new Headers();
     if (request.headers.has('Range')) headers.set('Range', request.headers.get('Range'));

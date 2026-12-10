@@ -75,6 +75,8 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 
 客户端认证、部署权限和凭据轮换见 [WORKER.md](./WORKER.md)。
 
+客户端 NAR 下载支持两种方式：`proxy` 是旧模式，由 Worker 转发正文；`redirect` 是新模式，Worker 鉴权后返回临时直链，正文由客户端直接从 GitHub CDN 下载。两种模式统一应用于 Darwin 与 Linux；新模式的启用和旧模式回退见 [NAR 下载模式](./WORKER.md#nar-下载模式旧模式与新模式)。
+
 ## CI 缓存优先级与测速
 
 日常构建按缓存的 Priority 选择来源，数值越小越优先；配置中的排列顺序不代表优先级。当前未显式覆盖缓存自报值：Numtide 为 30，Runner 内 GHCR 代理为 40。完整闭包验收则显式指定回环代理，不受日常构建的来源选择影响。

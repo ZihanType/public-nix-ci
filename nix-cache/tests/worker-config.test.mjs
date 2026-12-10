@@ -43,6 +43,7 @@ for(const existing of [true,false]) test(existing?'复用子域名生成无 KV �
       assert.equal(config.vars.NIXCACHE_SYSTEM,system);
       assert.equal(config.vars.NIXCACHE_KV_READ,'false');
       assert.equal(config.vars.NIXCACHE_KV_WRITE,'false');
+      assert.equal(config.vars.NIXCACHE_NAR_DELIVERY,'proxy');
       assert.equal('kv_namespaces' in config,false);
     }
     const gateway=JSON.parse(readFileSync(join(output,'wrangler-gateway.json')));
@@ -50,4 +51,25 @@ for(const existing of [true,false]) test(existing?'复用子域名生成无 KV �
     assert.deepEqual(gateway.services.map(binding=>binding.service),['nixcache-darwin','nixcache-linux']);
     assert.equal(readFileSync(join(cached,'wrangler-aarch64-darwin.json'),'utf8'),'offline-cache');
   } finally {rmSync(directory,{recursive:true,force:true});}
+});
+
+for (const mode of [undefined, 'proxy', 'redirect', 'invalid']) test(`离线配置为两个平台统一验证下载模式：${mode ?? '默认'}`, () => {
+  const directory = mkdtempSync(join(tmpdir(), 'worker-delivery-'));
+  const script = fileURLToPath(new URL('../prepare-workers.mjs', import.meta.url));
+  const env = { ...process.env, NIXCACHE_WORKER_DIR: directory };
+  delete env.NIXCACHE_NAR_DELIVERY;
+  if (mode !== undefined) env.NIXCACHE_NAR_DELIVERY = mode;
+  try {
+    const result = spawnSync(process.execPath, [script, '--offline'], { encoding: 'utf8', env });
+    if (mode === 'invalid') {
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /必须为 proxy 或 redirect/);
+    } else {
+      assert.equal(result.status, 0, result.stderr);
+      for (const system of ['aarch64-darwin', 'x86_64-linux']) {
+        const config = JSON.parse(readFileSync(join(directory, `wrangler-${system}.json`)));
+        assert.equal(config.vars.NIXCACHE_NAR_DELIVERY, mode ?? 'proxy');
+      }
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });

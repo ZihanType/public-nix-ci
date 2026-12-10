@@ -6,6 +6,8 @@ const output = resolve(process.env.NIXCACHE_WORKER_DIR ?? 'worker-package');
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
 const token = process.env.CLOUDFLARE_API_TOKEN;
 const offline = process.argv.includes('--offline');
+const delivery = process.env.NIXCACHE_NAR_DELIVERY ?? 'proxy';
+if (!['proxy', 'redirect'].includes(delivery)) throw new Error('NIXCACHE_NAR_DELIVERY 必须为 proxy 或 redirect。');
 if (!offline && (!/^[a-f0-9]{32}$/i.test(account ?? '') || !token)) throw new Error('缺少 Cloudflare 部署凭据。');
 async function cloudflare(path, method = 'GET', body) {
   const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/${path}`, {
@@ -35,6 +37,8 @@ for (const [system, name] of [['aarch64-darwin', 'nixcache-darwin'], ['x86_64-li
       NIXCACHE_REPO: 'zihantype/public-nix-ci-private', NIXCACHE_REGISTRY: 'ghcr.io',
       REGISTRY_USERNAME: 'ZihanType', NIXCACHE_BASELINE_TAG: 'cache-index',
       NIXCACHE_SYSTEM: system, NIXCACHE_INDEX_TTL: '300',
+      // 两个平台统一选择读取方式；默认代理，启用直链后可以显式切回。
+      NIXCACHE_NAR_DELIVERY: delivery,
       // 禁用 KV 读写，避免读取不再更新的大根索引；直接使用内存与 GHCR。
       NIXCACHE_KV_READ: 'false', NIXCACHE_KV_WRITE: 'false',
       // 平台服务不回退；统一入口只在两个平台都缺失时读取官方缓存。

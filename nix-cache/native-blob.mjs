@@ -1,4 +1,6 @@
-// NAR 字节直接经过平台原生流，避免逐块穿过 Wasm 耗尽 Worker CPU。
+import { isNarRedirect } from './worker-nar-redirect.mjs';
+
+// 客户端可直接下载 GHCR 临时地址；CI 与回退模式继续使用平台原生流。
 export function createBlobReader(fetcher = fetch, wait = delay => new Promise(resolve => setTimeout(resolve, delay))) {
   let cached;
   async function read(url, init) {
@@ -14,6 +16,8 @@ export function createBlobReader(fetcher = fetch, wait = delay => new Promise(re
   return async (env, digest, request) => {
     if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw new Error('Invalid blob digest');
     if (env.NIXCACHE_REGISTRY !== 'ghcr.io' || !/^[a-z0-9._-]+\/[a-z0-9._-]+$/.test(env.NIXCACHE_REPO)) throw new Error('Invalid registry configuration');
+    const delivery = env.NIXCACHE_NAR_DELIVERY ?? 'proxy';
+    if (!['proxy', 'redirect'].includes(delivery)) throw new Error('Invalid NAR delivery mode');
     const repo = env.NIXCACHE_REPO + '/nix-cache';
     const username = env.REGISTRY_USERNAME ?? 'ZihanType';
     const key = env.GITHUB_TOKEN + ':' + repo;
@@ -38,6 +42,15 @@ export function createBlobReader(fetcher = fetch, wait = delay => new Promise(re
         if (!location) throw new Error('Registry redirect unavailable');
         const next = new URL(location, url);
         if (next.protocol !== 'https:' || next.username || next.password) throw new Error('Unsafe registry redirect');
+        if (delivery === 'redirect' && next.origin !== url.origin) {
+          if (!isNarRedirect(next.href)) throw new Error('Unsafe NAR download redirect');
+          // 临时地址不缓存；每次 Nix 续传都从稳定入口重新取得地址。
+          // 不把注册表响应的其他头部、令牌或正文交给客户端。
+          return new Response(null, { status: 307, headers: {
+            Location: next.href, 'Cache-Control': 'private, no-store',
+            Vary: 'Authorization', 'Referrer-Policy': 'no-referrer',
+          } });
+        }
         if (next.origin !== url.origin) headers.delete('Authorization');
         url = next;
         continue;
@@ -46,6 +59,10 @@ export function createBlobReader(fetcher = fetch, wait = delay => new Promise(re
         if (response.status === 401) cached = undefined;
         await response.body?.cancel();
         throw new Error('Registry blob unavailable');
+      }
+      if (delivery === 'redirect') {
+        await response.body?.cancel();
+        throw new Error('Registry download redirect unavailable');
       }
       const output = new Headers(response.headers);
       output.set('Content-Type', 'application/x-nix-nar');

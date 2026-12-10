@@ -47,7 +47,7 @@ for (const shard of shards) {
   if (probe) break;
 }
 assert.ok(probe, '生产索引中没有验证产物');
-const path = await checkWorker(probe, { base, credential });
+const path = await checkWorker(probe, { base, credential, delivery: process.env.NIXCACHE_NAR_DELIVERY ?? 'proxy' });
 const decoded = Buffer.from(credential.slice(6), 'base64').toString('utf8');
 const colon = decoded.indexOf(':');
 assert.ok(colon > 0);
