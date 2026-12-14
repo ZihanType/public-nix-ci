@@ -7,7 +7,7 @@
 - 工作流：[update-snipaste.yml](../.github/workflows/update-snipaste.yml)。
 - 每天北京时间 08:43（UTC 00:43）运行一次，也支持 Actions 中的手动执行；实际开始时间可能受 GitHub 调度影响。
 - 同一工作流串行执行，不取消正在发布的任务。
-- 单次网络操作超时仍为 60 秒；任务总超时为 360 分钟，达到 GitHub 托管 runner 的单任务 6 小时上限后结束，等待每日定时或手动重跑。
+- 下载时单次网络操作的超时时间为 60 秒。整个任务最多运行 20 分钟，包含下载重试时间。超时后可手动重跑或等待下次定时执行。
 - 使用工作流自带的 GITHUB_TOKEN 和 contents: write 权限。
 - 仓库需启用 GitHub 不可变 Release，分支规则需允许 Action 推送索引；发布时会检查实际 Release 的 immutable 属性，检查失败不更新索引。
 
