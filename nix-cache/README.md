@@ -35,7 +35,7 @@
 2. [平台调度](./build-systems.mjs) 从 `ci.builds.<system>.<manager>.<outputName>` 发现有配置的平台。管理器区分同名输出，只有平台决定 Runner。增删已有平台的实例只改私有 Nix 声明。新平台还需配置 Runner、缓存代理和读取网关。配置集合为空、缺少接口或有未映射的平台时，调度前失败。见 [ADR-0007](./docs/adr/0007-derive-builds-by-system.md)。
 3. 每个平台独立检出固定提交并验证锁文件摘要，安装 OCI 工具，等待回环代理就绪。一次 `nix build --keep-going` 构建本平台所有管理器的配置。实例名不进入公开矩阵或上传报告，Nix 日志仍可能包含名称。
 4. 保存本平台所有根产物和去重的运行时闭包，展开已实现的构建依赖。每个平台生成独立验收探针，分别上传并检查回执与签名。构建失败的平台跳过上传，其他平台继续。
-5. [工具的发布检查](https://github.com/ZihanType/nixcache-oci/blob/v3.0.0/docs/operations.md) 核对输入和回执，并与同平台的生产索引比对相同路径的 NAR 散列、未压缩大小和引用集合，包括复用的依赖。只重跑失败任务时，额外用 HEAD 核实先前成功平台的归档。输入、回执或依赖失效时需要重新运行完整工作流。
+5. [工具的发布检查](https://github.com/ZihanType/nixcache-oci/blob/v3.1.0/docs/operations.md) 核对输入和回执，并与同平台的生产索引比对相同路径的 NAR 散列、未压缩大小和引用集合，包括复用的依赖。只重跑失败任务时，额外用 HEAD 核实先前成功平台的归档。输入、回执或依赖失效时需要重新运行完整工作流。
 6. 本轮所有平台通过后，`promote --track-uploads` 统一发布生产索引和时间账本。逐个平台验证探针下载与签名，构建流程不执行 GC 或全量存储扫描。
 7. 构建和发布结束后，`report-uploads` 仅下载同次工作流各次运行尝试的计量 artifact，在 Run Summary 展示实际上传量及来源；构建或发布失败时仍可生成报告。
 8. 启用 `verify_closures` 或仓库变量 `NIXCACHE_VERIFY_FULL_CLOSURE=true` 时，从全新文件缓存下载各平台所有根产物的完整闭包，逐项核对内容与引用，再验证可信签名。
@@ -92,11 +92,20 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 
 ## 构建依赖、缓存大小与保留时间
 
-Runner 启用 `keep-derivations` 和 `keep-outputs`，在本次上传前保留构建图与已存在的输出。`capture` Action 调用 `nixcache-builder session capture --build-json`，由工具 从本次系统构建的 derivation 调用 `nix-store --query --requisites --include-outputs`，包含源码、已实现的构建工具及其运行依赖。derivation 仅用于遍历，不上传或用作缓存保留根。不会额外实现尚不存在的输出。该语义见 [Nix 查询文档](https://nix.dev/manual/nix/2.34/command-ref/nix-store/query)。
+[构建工作流](../.github/workflows/build-nix-cache.yml)向 `capture` 传入两个独立的设置。
 
-工具直接读取 `nix build --json` 的 `drvPath` 和 `outputs.out`，保留本身为符号链接的 store 产物身份。它把全部根、运行时闭包、构建依赖元数据及探针写入同一份回执。已有的私有路径通过生产索引核对内容和签名后复用，新旧私有路径都记入 `observed_paths`，随成功发布续期。带官方缓存签名且未进入私有缓存的依赖可由官方缓存提供。发布时从根重新遍历引用，完整下载验收仅比较运行时闭包，构建专用工具仍参与续期。
+- `build-json: ${{ runner.temp }}/build.json` 指向本次 `nix build --json` 的结果。工具读取各配置的 `outputs.out` 作为根产物，保留本身为符号链接的 store 路径。
+- `capture-mode: build-closure` 让两个平台都捕获运行时闭包及已实现的构建依赖。改为 `runtime-closure` 时，仅构建时使用的工具和源码不会随本轮上传或续期。工具从 v3.1.0 起默认使用 `runtime-closure`，这里显式选择 `build-closure` 以延续原策略。
 
-构建中的 `report-uploads` 通过 `actions: read`，下载同一工作流运行的计量 artifact，调用 `report` Action 的 `metrics` 模式 汇总本次实际上传量。不需要包读取权限，也不连接 GHCR。GC 在自己的工作流中使用相同计量入口，单独报告索引、账本和清单更新产生的元数据上传，不混入构建报告。两个报告都包含各来源明细，并保留 `nixcache-upload-report-attempt-*` JSON artifact。
+工作流省略了 `strict-closure`（`NIXCACHE_STRICT_CLOSURE`）。它默认开启，用于阻止常规目标解析在找不到根时回退到快照差集。这里直接读取 `build-json`，文件为空、缺少 `outputs.out` 或路径无效都会导致捕获失败。该开关不控制捕获范围、验签或发布时的闭包校验。
+
+Runner 启用 `keep-derivations` 和 `keep-outputs`，在本次上传前保留构建图与已存在的输出。构建模式下，工具根据 `drvPath` 调用 `nix-store --query --requisites --include-outputs`，找到源码、已实现的构建工具及其运行依赖。derivation 仅用于遍历，不上传或用作保留根。不会额外实现尚不存在的输出。该语义见 [Nix 查询文档](https://nix.dev/manual/nix/2.34/command-ref/nix-store/query)。
+
+`input-id` 由私有配置提交 SHA 和本轮 `flake.lock` 的 SHA-256 组成。预热可能在同一提交上更新锁文件。`capture` 将标识写入回执，`promote` 逐平台核对，避免只重跑某个平台时混用不同输入的构建结果。
+
+回执包含本次模式、根产物、运行时闭包、所选范围内的路径元数据和独立探针。升级时如旧回执缺少模式，请整轮重跑。已有私有路径通过生产索引核对内容和签名后复用，新旧私有路径都记入 `observed_paths`，随成功发布续期。带官方缓存签名且未进入私有缓存的依赖可由官方缓存提供。发布时从根重新遍历引用，两种模式的完整下载验收都只比较运行时闭包。
+
+构建中的 `report-uploads` 通过 `actions: read`，下载同一工作流运行的计量 artifact，调用 `report` Action 的 `metrics` 模式汇总本次实际上传量。`capture-step` 和 `publish-step` 必须分别与上传、发布步骤的 `name` 完全一致，改名时需同步修改。工具据此找出各次尝试实际执行的步骤并检查计量文件是否齐全。报告任务不需要包读取权限，也不连接 GHCR。GC 在自己的工作流中使用相同计量入口，单独报告索引、账本和清单更新产生的元数据上传，不混入构建报告。两个报告都包含各来源明细，并保留 `nixcache-upload-report-attempt-*` JSON artifact。
 
 每日 `report-nix-cache.yml` 通过 `packages: read` 读取包，调用 `report` Action 的 `inventory` 模式，读取所有可枚举的活跃包版本、生产与历史索引及账本。不收集其他运行的上传量。NAR 及不解码的配置和其他对象通过 HEAD 核实保存大小，不盲用清单声明值。不下载 NAR 内容、不访问 Worker。所有内容按 digest 全局去重，相同配置、分片和跨平台 NAR 只计一次。压缩保存的对象计压缩大小，未压缩保存的对象计原始大小，不能用 NAR 解压后的大小推算占用。
 
@@ -121,7 +130,7 @@ fork 的 `NIXCACHE_UPLOAD_JOURNAL` 在 HTTP 客户端消费请求体时记录大
 
 排障时下载对应尝试的 `ghcr-storage-report-attempt-*`，先看 `inventory.issues`，再用 `inventory.failures` 定位读取阶段、操作、对象摘要或版本页、是否属于生产数据、可取得的状态码和尝试次数。报告只保留固定的错误分类和经过约束的字段，避免公开临时下载地址、认证信息及响应正文。
 
-生产缓存的保留策略为 **3 天（72 小时）**：工作流调用 `ZihanType/nixcache-oci/gc@v3.0.0`，显式传入 `policy: last-uploaded` 和 `retention-days: '3'`。首次启用会为已有 NAR 建立受控清单并从本次成功发布统一计算 3 天，不重新传输 NAR。之后以成功发布的时间为准，重复发布刷新完整私有依赖闭包和本次构建依赖集合，客户端下载不刷新。没有永久保护的最新 configuration；超过 3 天未再次发布就可退出生产索引，恰好 3 天的边界仍保留。
+生产缓存的保留策略为 **3 天（72 小时）**：工作流调用 `ZihanType/nixcache-oci/gc@v3.1.0`，显式传入 `policy: last-uploaded` 和 `retention-days: '3'`。首次启用会为已有 NAR 建立受控清单并从本次成功发布统一计算 3 天，不重新传输 NAR。之后以成功发布的时间为准，重复发布刷新完整私有依赖闭包和本次构建依赖集合，客户端下载不刷新。没有永久保护的最新 configuration；超过 3 天未再次发布就可退出生产索引，恰好 3 天的边界仍保留。
 
 上传时间保存在独立的压缩账本，顶层索引指向其已提交摘要。纯续期只写账本与顶层指针，复用内容分片和架构清单；失败或未提交的发布不续期。构建、GC、统计共用 `nixcache-operations` 工作流级锁；从构建读取和上传到发布结束都处于同一次互斥范围，避免复用条目在发布前被 GC 移除。所有写入端须采用同一并发约束，不能在切换后混用旧工作流或绕过锁直接发布、回收。
 
@@ -139,13 +148,13 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 
 ## 工具发行与职责边界
 
-OCI 安装 Action 使用完整发行标签 `ZihanType/nixcache-oci/install@v3.0.0`。安装器通过 Node.js 直接下载同一标签清单中的 builder 和 proxy，完成 SHA-256 校验后加入 PATH。不再调用 `nix build` 或拉取安装包装所需的 nixpkgs、stdenv 和 SDK，也不提供源码安装入口。本仓库不再编译或发布工具，也不维护上游源码补丁。GC 和 Worker 核心使用同一工具发行版。版本更新由 Dependabot 检查，其他第三方 Action 使用大版本标签。
+OCI 安装 Action 使用完整发行标签 `ZihanType/nixcache-oci/install@v3.1.0`。安装器通过 Node.js 直接下载同一标签清单中的 builder 和 proxy，完成 SHA-256 校验后加入 PATH。不再调用 `nix build` 或拉取安装包装所需的 nixpkgs、stdenv 和 SDK，也不提供源码安装入口。本仓库不再编译或发布工具，也不维护上游源码补丁。GC 和 Worker 核心使用同一工具发行版。版本更新由 Dependabot 检查，其他第三方 Action 使用大版本标签。
 
 受控 NAR 清单按流式归档上限校验大小，默认 16 GiB；读取清单只检查描述符，不下载归档内容。索引、上传时间账本等缓冲元数据仍保持 64 MiB 上限，避免大于 64 MiB 的构建工具归档在上传复用或 GC 扫描时被误拒绝。
 
 ## v3 升级与故障恢复
 
-[工具操作手册](https://github.com/ZihanType/nixcache-oci/blob/v3.0.0/docs/operations.md)说明 CLI 和各个 Action 的输入、输出及权限。[ADR-0008](./docs/adr/0008-consume-cache-operations-and-actions.md)记录本仓库保留的策略。
+[工具操作手册](https://github.com/ZihanType/nixcache-oci/blob/v3.1.0/docs/operations.md)说明 CLI 和各个 Action 的输入、输出及权限。[ADR-0008](./docs/adr/0008-consume-cache-operations-and-actions.md)记录本仓库保留的策略。
 
 - 同步更新构建、GC、报告和部署工作流使用的固定版本。保留现有 v8 索引、v1 上传账本和归档。升级后完整运行一次构建，避免混用旧回执。
 - 公钥由工作流独立配置，工具会比对签名密钥派生的公钥。只有捕获步骤接触签名密钥。上传时只重试发生临时错误的路径。部分上传、签名错误或复用路径冲突都会阻止发布。

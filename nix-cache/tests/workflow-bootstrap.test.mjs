@@ -19,11 +19,10 @@ test('构建、GC、统计整体共用固定排队锁，同次构建按发现的
   assert.match(build, /ref: .*needs.validate-runtime.outputs.revision/);
   for (const workflow of [build,gc,report,read('deploy-nix-cache-worker.yml')]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v3.0.0'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v3.1.0'));
   }
   assert.ok(build.includes('nixcache-oci/capture@') && build.includes('nixcache-oci/promote@'));
   assert.equal(build.match(/public-key: .*env.NIXCACHE_PUBLIC_KEY/g)?.length,4);
-  assert.equal(build.match(/input-id: .*NIXCACHE_REVISION.*NIXCACHE_LOCK_HASH/g)?.length,2);
   assert.ok(build.includes("track-uploads: 'true'"));
   assert.doesNotMatch(build, /unsigned:|nixcache-oci\/gc@|kind: inventory/);
   assert.match(build, /kind: metrics/);
@@ -34,6 +33,22 @@ test('构建、GC、统计整体共用固定排队锁，同次构建按发现的
   for (const workflow of [gc,report]) assert.match(workflow, /^  workflow_dispatch:/m);
   assert.doesNotMatch(report, /continue-on-error|collect-upload-metrics|needs:/);
   assert.match(report, /kind: inventory/);
+});
+
+test('从本轮构建结果捕获运行时闭包和已实现的构建依赖', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/build-nix-cache.yml', import.meta.url), 'utf8');
+  const steps = workflow.split(/^      - /m);
+  const findAction = action => steps.find(step => step.includes('uses: ZihanType/nixcache-oci/' + action + '@'));
+  const capture = findAction('capture'), promote = findAction('promote'), report = findAction('report');
+  assert.ok(capture && promote && report);
+  for (const [step, key] of [[capture, 'capture-step'], [promote, 'publish-step']]) {
+    assert.match(step, /^          input-id: \$\{\{ env\.NIXCACHE_REVISION \}\}-\$\{\{ env\.NIXCACHE_LOCK_HASH \}\}$/m);
+    const name = step.match(/^name: (.+)$/m)?.[1];
+    assert.ok(name && report.split('\n').includes('          ' + key + ': ' + name));
+  }
+  assert.match(capture, /^          build-json: \$\{\{ runner\.temp \}\}\/build\.json$/m);
+  assert.match(capture, /^          capture-mode: build-closure$/m);
+  assert.match(capture, /^          probe: \$\{\{ env\.NIXCACHE_PROBE_PATH \}\}$/m);
 });
 
 test('安装代理工具前，Nix 不能请求尚未启动的回环缓存', async () => {
