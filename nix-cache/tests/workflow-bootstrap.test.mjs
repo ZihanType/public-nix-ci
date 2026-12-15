@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-test('构建、GC、统计整体共用固定排队锁，同次构建双平台仍由矩阵并行', () => {
+test('构建、GC、统计整体共用固定排队锁，同次构建按发现的平台并行', () => {
   const read = name => readFileSync(new URL('../../.github/workflows/' + name, import.meta.url), 'utf8');
   const build = read('build-nix-cache.yml'), gc = read('gc-nix-cache.yml'), report = read('report-nix-cache.yml');
   for (const workflow of [build,gc,report]) {
@@ -16,8 +16,10 @@ test('构建、GC、统计整体共用固定排队锁，同次构建双平台仍
     assert.match(concurrency, /^  cancel-in-progress: false$/m);
     assert.doesNotMatch(workflow, /^    concurrency:/m, '子任务不能与父工作流重复获取同一锁');
   }
-  assert.match(build, /fail-fast: false[\s\S]*matrix:[\s\S]*system: aarch64-darwin[\s\S]*system: x86_64-linux/);
+  assert.match(build, /fail-fast: false[\s\S]*matrix:[\s\S]*target: .*fromJSON\(needs.validate-runtime.outputs.targets\)/);
+  assert.doesNotMatch(build, /Avalon|work-ubuntu|for system in aarch64-darwin/);
   assert.equal(build.match(/nix flake update --flake/g)?.length, 1);
+  assert.ok(build.indexOf('nix flake update --flake') < build.indexOf('build-systems.mjs plan'));
   assert.match(build, /ref: .*needs.validate-runtime.outputs.revision/);
   assert.doesNotMatch(build, /nixcache-oci\/gc@|node nix-cache\/cache-size\.mjs/);
   assert.match(build, /node nix-cache\/upload-report\.mjs/);
@@ -32,9 +34,10 @@ test('构建、GC、统计整体共用固定排队锁，同次构建双平台仍
 test('安装代理工具前，Nix 不能请求尚未启动的回环缓存', async () => {
   const workflow = readFileSync(new URL('../../.github/workflows/build-nix-cache.yml', import.meta.url), 'utf8');
   const build = workflow.split('\n  build-cache:')[1].split('\n  publish-index:')[0];
-  const installation = build.split('      - name: Install Nix\n')[1].split('\n      - name:')[0];
-  const substitutes = installation.match(/extra-substituters = (.+)/)?.[1] ?? '';
-  const loopback = substitutes.match(/http:\/\/127\.0\.0\.1:\d+/g) ?? [];
+  // 缓存地址可以来自任务级环境变量，检查范围要覆盖代理启动前的配置。
+  const beforeProxy = build.split('      - name: 启动 Runner 内的 GHCR 读取代理')[0];
+  assert.match(beforeProxy, /extra-substituters = .+/);
+  const loopback = beforeProxy.match(/http:\/\/127\.0\.0\.1:\d+/g) ?? [];
 
   // 使用已关闭的临时端口复现安装阶段的真实 HTTP 连接拒绝，不访问任何线上缓存。
   const server = createServer();

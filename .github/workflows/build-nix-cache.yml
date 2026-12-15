@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       verify_closures:
-        description: 发布后通过 Runner 内代理直读 GHCR，校验两个系统的完整闭包
+        description: 发布后通过 Runner 内代理直读 GHCR，校验所有平台的完整闭包
         type: boolean
         default: false
 
@@ -34,9 +34,10 @@ env:
 
 jobs:
   validate-runtime:
-    name: 检查缓存边界并固定构建输入
+    name: 检查缓存边界并发现构建平台
     outputs:
       revision: ${{ steps.source.outputs.revision }}
+      targets: ${{ steps.plan.outputs.targets }}
       lock_hash: ${{ steps.lock.outputs.lock_hash }}
     runs-on: ubuntu-latest
     permissions:
@@ -68,6 +69,10 @@ jobs:
         if: env.NIXCACHE_PREWARM == 'true'
         working-directory: nix-configs
         run: nix flake update --flake "path:."
+      - name: 从私有 flake 发现构建平台并核对 Runner 映射
+        id: plan
+        working-directory: nix-configs
+        run: node ../nix-cache/build-systems.mjs plan
       - name: 固定锁文件摘要并加密预热输入
         id: lock
         working-directory: nix-configs
@@ -87,7 +92,7 @@ jobs:
 
   build-cache:
     needs: validate-runtime
-    name: Build ${{ matrix.target.name }}
+    name: Build ${{ matrix.target.system }}
     runs-on: ${{ matrix.target.runner }}
     permissions:
       actions: read
@@ -96,33 +101,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - name: Avalon
-            runner: macos-26
-            system: aarch64-darwin
-            flake_namespace: darwinConfigurations
-            flake_suffix: .system
-          - name: work-ubuntu
-            runner: ubuntu-22.04
-            system: x86_64-linux
-            flake_namespace: systemConfigs
-            flake_suffix: ""
-        config:
-          # 本任务安装 Nix 时使用的第三方依赖缓存。
-          - extra_substituters: >-
-              https://cache.soopy.moe
-              https://cache.numtide.com
-              https://nix-community.cachix.org
-              https://devenv.cachix.org
-            extra_trusted_public_keys: >-
-              cache.soopy.moe-1:0RZVsQeR+GOh0VQI9rvnHz55nVXkFardDqfm4+afjPo=
-              niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
-              nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=
-              devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
+        target: ${{ fromJSON(needs.validate-runtime.outputs.targets) }}
     env:
       NIXCACHE_SYSTEM: ${{ matrix.target.system }}
       NIXCACHE_REVISION: ${{ needs.validate-runtime.outputs.revision }}
       NIXCACHE_LOCK_HASH: ${{ needs.validate-runtime.outputs.lock_hash }}
+      # 各平台安装 Nix 时共用的第三方依赖缓存。
+      NIXCACHE_EXTRA_SUBSTITUTERS: >-
+        https://cache.soopy.moe
+        https://cache.numtide.com
+        https://nix-community.cachix.org
+        https://devenv.cachix.org
+      NIXCACHE_EXTRA_TRUSTED_PUBLIC_KEYS: >-
+        cache.soopy.moe-1:0RZVsQeR+GOh0VQI9rvnHz55nVXkFardDqfm4+afjPo=
+        niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
+        nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=
+        devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
 
     steps:
       - name: 获取当前发布逻辑
@@ -134,7 +128,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
-      - name: 检出本轮固定的私有提交
+      - name: 检出发现构建平台时使用的私有提交
         uses: actions/checkout@v7
         with:
           repository: ZihanType/nix-configs
@@ -163,8 +157,8 @@ jobs:
         with:
           extra_nix_config: |
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
-            extra-substituters = ${{ matrix.config.extra_substituters }}
-            extra-trusted-public-keys = ${{ env.NIXCACHE_PUBLIC_KEY }} ${{ matrix.config.extra_trusted_public_keys }}
+            extra-substituters = ${{ env.NIXCACHE_EXTRA_SUBSTITUTERS }}
+            extra-trusted-public-keys = ${{ env.NIXCACHE_PUBLIC_KEY }} ${{ env.NIXCACHE_EXTRA_TRUSTED_PUBLIC_KEYS }}
             # 在上传前保留系统 derivation 及已实现的构建依赖。
             keep-derivations = true
             keep-outputs = true
@@ -190,9 +184,9 @@ jobs:
             printf 'NIXCACHE_CI_CONFIG\n'
           } >> "$GITHUB_ENV"
 
-      - name: Build ${{ matrix.target.name }}
+      - name: 构建本平台全部配置
         run: |
-          nix build --json "path:.#${{ matrix.target.flake_namespace }}.${{ matrix.target.name }}${{ matrix.target.flake_suffix }}" > "$RUNNER_TEMP/build.json"
+          node "$RUNNER_TEMP/public-ci/nix-cache/build-systems.mjs" build
           echo "NIXCACHE_BUILD_FILE=$RUNNER_TEMP/build.json" >> "$GITHUB_ENV"
           echo "NIXCACHE_CLOSURE_FILE=$RUNNER_TEMP/closure-$NIXCACHE_SYSTEM.json" >> "$GITHUB_ENV"
 
@@ -207,7 +201,7 @@ jobs:
           fi
 
       # 每次运行生成一个独立的小产物，验证真实上传，确保已有闭包命中缓存时仍可验证真实上传。
-      - name: 创建当前平台的缓存验证产物
+      - name: 创建当前构建平台的缓存验证产物
         env:
           NIXCACHE_PROBE_EXPR: |
             let
@@ -249,14 +243,14 @@ jobs:
           # 不使用快照差集过滤，确保已恢复到 store 的目标闭包也接受检查。
           NIXCACHE_SNAPSHOT_PATH: ${{ runner.temp }}/nixcache-empty-snapshot
           NIXCACHE_UPLOAD_JOURNAL_DIR: ${{ runner.temp }}/nixcache-uploads
-          NIXCACHE_OUTPUT_RECEIPT: ${{ runner.temp }}/receipt-${{ matrix.target.system }}.json
+          NIXCACHE_OUTPUT_RECEIPT: ${{ runner.temp }}/receipt-${{ env.NIXCACHE_SYSTEM }}.json
         run: bash "$RUNNER_TEMP/public-ci/nix-cache/capture-session.sh"
 
       - name: 保存本平台各次尝试的上传计量
         if: always() && steps.capture.outcome != 'skipped'
         uses: actions/upload-artifact@v7
         with:
-          name: nixcache-upload-build-${{ matrix.target.system }}-attempt-${{ github.run_attempt }}
+          name: nixcache-upload-build-${{ env.NIXCACHE_SYSTEM }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/nixcache-uploads/*.jsonl
           retention-days: 7
           if-no-files-found: error
@@ -265,8 +259,8 @@ jobs:
         if: always() && steps.capture.outcome != 'skipped'
         uses: actions/upload-artifact@v7
         with:
-          name: nixcache-receipt-${{ matrix.target.system }}
-          path: ${{ runner.temp }}/receipt-${{ matrix.target.system }}.json
+          name: nixcache-receipt-${{ env.NIXCACHE_SYSTEM }}
+          path: ${{ runner.temp }}/receipt-${{ env.NIXCACHE_SYSTEM }}.json
           retention-days: 1
           overwrite: true
 
@@ -305,6 +299,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
+      NIXCACHE_TARGETS: ${{ needs.validate-runtime.outputs.targets }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -319,16 +314,21 @@ jobs:
       - name: 安装固定版本的 OCI 缓存工具
         uses: ZihanType/nixcache-oci/install@v2.0.0
 
-      - name: 收集两个平台的回执
+      - name: 收集本轮各平台的回执与闭包
         run: |
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --pattern 'nixcache-receipt-*' --dir "$RUNNER_TEMP/receipts"
-          for system in aarch64-darwin x86_64-linux; do
-            receipt="$RUNNER_TEMP/receipts/nixcache-receipt-$system/receipt-$system.json"
+          jq -er '.[] | .system' <<< "$NIXCACHE_TARGETS" > "$RUNNER_TEMP/systems.txt"
+          while read -r system <&3; do
+            for kind in closure receipt; do
+              gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+                --name "nixcache-$kind-$system" --dir "$RUNNER_TEMP/${kind}s" || {
+                echo '::error::无法取得有效回执或闭包，请重新运行完整工作流。'
+                exit 1
+              }
+            done
             jq -e --arg system "$system" --arg key "$NIXCACHE_PUBLIC_KEY" \
               '.system == $system and .public_key == $key and (.new_entries | length) > 0' \
-              "$receipt"
-          done
+              "$RUNNER_TEMP/receipts/receipt-$system.json"
+          done 3< "$RUNNER_TEMP/systems.txt"
 
       - name: 准备发布计量与索引元数据目录
         run: |
@@ -352,20 +352,17 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-      - name: 验证两个平台的远端下载及签名
+      - name: 验证每个平台探针的远端下载及签名
         run: |
-          for system in aarch64-darwin x86_64-linux; do
-            receipt="$RUNNER_TEMP/receipts/nixcache-receipt-$system/receipt-$system.json"
-            probe=$(jq -r '.new_entries[].narinfo_meta.store_path | select(endswith("-nixcache-probe"))' "$receipt")
-            test -n "$probe"
-            # 本次运行的专用探针只发布到私有 GHCR，向新的文件缓存验证真实读取。
+          while read -r system <&3; do
             export NIXCACHE_SYSTEM="$system"
+            probe=$(jq -er .probe "$RUNNER_TEMP/closures/closure-$system.json")
             store="file://$RUNNER_TEMP/verified-$system"
             bash nix-cache/proxy-session.sh run nix copy --from http://127.0.0.1:37515 --to "$store" \
               --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$probe"
             nix store verify --store "$store" --sigs-needed 1 \
               --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$probe"
-          done
+          done 3< "$RUNNER_TEMP/systems.txt"
 
       - name: 为完整验证腾出远端 Runner 空间
         if: vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures)
@@ -374,16 +371,14 @@ jobs:
       - name: 完整验证各平台的全部运行时闭包
         if: vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures)
         run: |
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --pattern 'nixcache-closure-*' --dir "$RUNNER_TEMP/closures"
           export NIXCACHE_PROXY_UPSTREAM=https://cache.nixos.org
-          for system in aarch64-darwin x86_64-linux; do
+          while read -r system <&3; do
             export NIXCACHE_SYSTEM="$system"
-            export NIXCACHE_CLOSURE_FILE="$RUNNER_TEMP/closures/nixcache-closure-$system/closure-$system.json"
+            export NIXCACHE_CLOSURE_FILE="$RUNNER_TEMP/closures/closure-$system.json"
             export NIXCACHE_VERIFIED_STORE="file://$RUNNER_TEMP/verified-closure-$system?compression=zstd&compression-level=1"
             bash nix-cache/proxy-session.sh run bash nix-cache/download-closure.sh
             rm -rf "$RUNNER_TEMP/verified-closure-$system"
-          done
+          done 3< "$RUNNER_TEMP/systems.txt"
 
   report-uploads:
     name: 本次构建实际上传量

@@ -42,10 +42,10 @@ test('上传报告 CLI 无 GHCR 凭据也能运行，中断记录保留已知发
 
 test('上传跨重跑尝试累加，已执行却丢失计量的阶段标记不完整', () => {
   const sources = expectedUploadSources([
-    {name:'Build Avalon',run_attempt:1,steps:[{name:'上传运行时及构建依赖并生成回执',conclusion:'failure'}]},
-    {name:'Build Avalon',run_attempt:2,steps:[{name:'上传运行时及构建依赖并生成回执',conclusion:'success'}]},
+    {name:'Build aarch64-darwin',run_attempt:1,steps:[{name:'上传运行时及构建依赖并生成回执',conclusion:'failure'}]},
+    {name:'Build aarch64-darwin',run_attempt:2,steps:[{name:'上传运行时及构建依赖并生成回执',conclusion:'success'}]},
     {name:'发布并验证 OCI 缓存索引',run_attempt:2,steps:[{name:'统一发布生产索引',conclusion:'success'}]},
-    {name:'Build work-ubuntu',run_attempt:1,steps:[{name:'上传运行时及构建依赖并生成回执',conclusion:'skipped'}]},
+    {name:'Build x86_64-linux',run_attempt:1,steps:[{name:'上传运行时及构建依赖并生成回执',conclusion:'skipped'}]},
   ]);
   assert.equal(sources.length, 3);
   const root = mkdtempSync(join(tmpdir(), 'upload-report-'));
@@ -88,7 +88,7 @@ if (args[0] === 'api') {
     });
     assert.equal(result.status,0,result.stderr);
     const expected = expectedUploadSources([
-      ...['Build Avalon','Build work-ubuntu'].map(name=>({name,run_attempt:1,steps:[{name:'上传运行时及构建依赖并生成回执',conclusion:'success'}]})),
+      ...['Build aarch64-darwin','Build x86_64-linux'].map(name=>({name,run_attempt:1,steps:[{name:'上传运行时及构建依赖并生成回执',conclusion:'success'}]})),
       {name:'发布并验证 OCI 缓存索引',run_attempt:1,steps:[{name:'统一发布生产索引',conclusion:'success'}]},
       {name:'GC',run_attempt:1,steps:[{name:'按最近 3 天成功发布回收缓存',conclusion:'success'}]},
     ]);
@@ -106,7 +106,7 @@ if (args[0] === 'api') {
 // GitHub 给复用成功任务分配新 ID/run_attempt，但起止时间仍属于原始执行。
 test('仅重跑其他任务时，复用的上传阶段不能被误判为缺少新计量', () => {
   const original = {
-    name:'Build work-ubuntu', started_at:'2026-12-03T20:12:33Z', completed_at:'2026-12-03T20:19:53Z',
+    name:'Build x86_64-linux', started_at:'2026-12-03T20:12:33Z', completed_at:'2026-12-03T20:19:53Z',
     steps:[{name:'上传运行时及构建依赖并生成回执',conclusion:'success'}],
   };
   const copies = [4,2,1,3].map(attempt=>({...original,id:100+attempt,run_attempt:attempt}));

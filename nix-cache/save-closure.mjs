@@ -21,8 +21,9 @@ export function runtimeClosure(build, run) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { NIXCACHE_BUILD_FILE, NIXCACHE_CLOSURE_FILE, NIXCACHE_SYSTEM: system } = process.env;
+  const { NIXCACHE_BUILD_FILE, NIXCACHE_CLOSURE_FILE, NIXCACHE_SYSTEM: system,
+    NIXCACHE_PROBE_PATH: probe } = process.env;
   const { roots, paths } = runtimeClosure(JSON.parse(readFileSync(NIXCACHE_BUILD_FILE)));
-  writeFileSync(NIXCACHE_CLOSURE_FILE, JSON.stringify({ system, roots, paths }) + '\n');
+  writeFileSync(NIXCACHE_CLOSURE_FILE, JSON.stringify({ system, probe, roots, paths }) + '\n');
   console.log(JSON.stringify({ system, roots: roots.length, paths: paths.length, narBytes: paths.reduce((sum, item) => sum + item.narSize, 0) }));
 }

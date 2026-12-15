@@ -1,4 +1,4 @@
-// 各平台固定使用同一私有提交和锁文件，预热时只传递密文。
+// ADR-0007：各平台固定使用同一私有提交和锁文件，预热时只传递密文。
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

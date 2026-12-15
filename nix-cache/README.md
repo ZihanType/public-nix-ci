@@ -1,17 +1,17 @@
 # 私有 Nix 二进制缓存
 
-为私有 `ZihanType/nix-configs` 提供双平台构建、可信缓存发布和受控读取。缓存保存于私有 GHCR 包；CI 在 Runner 内直接读取 GHCR，客户端通过统一认证 Worker 读取。
+为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。缓存保存于私有 GHCR 包；CI 在 Runner 内直接读取 GHCR，客户端通过统一认证 Worker 读取。
 
 ## 长期需求与验收条件
 
 | 编号 | 需求 | 验收条件 |
 | --- | --- | --- |
-| NC-01 | 构建两个平台 | Avalon 在 `macos-26` 上构建 `aarch64-darwin`，work-ubuntu 使用 `x86_64-linux`；支持私有仓库触发、定时预热和手动运行 |
+| NC-01 | 构建全部正式配置 | 从私有 flake 的 `ci.builds` 发现所有配置，每个非空系统平台只启动一个构建任务。支持私有仓库触发、定时预热和手动运行 |
 | NC-02 | 保持缓存私有 | 上传前确认目标包是 `private`；客户端读取必须认证；秘密不写入本公共仓库 |
 | NC-03 | 保留运行时与构建时依赖 | 从系统 derivation 用 `--requisites --include-outputs` 展开已存在的源码、构建工具及其依赖；仅跳过官方缓存路径，其他来源可重新签名并上传 |
 | NC-04 | 验证内容可信 | 检查 NAR 散列、真实未压缩大小、引用及专用 Ed25519 签名；下载要求至少一个可信签名 |
-| NC-05 | 完整上传后发布 | 待上传数、成功数和回执条目数一致；探针存在；两个平台均成功后才统一发布生产索引 |
-| NC-06 | 防止缓存读写交错 | 构建、GC、统计三个工作流整体互斥排队、不自动取消；覆盖捕获到发布及验收，同次构建内两个平台仍并行 |
+| NC-05 | 完整上传后发布 | 待上传数、成功数和回执条目数一致；探针存在；所有平台均成功后才统一发布 |
+| NC-06 | 防止缓存读写交错 | 构建、GC、统计三个工作流整体互斥排队、不自动取消；覆盖捕获到发布及验收，同次构建内各平台仍并行 |
 | NC-07 | CI 不消耗线上 Worker 配额 | 构建、发布验证和完整闭包验收只经 Runner 内回环代理读取 GHCR；只向固定官方缓存回源 |
 | NC-08 | 提供统一客户端入口 | 认证网关通过内部服务查找两个平台；内部地址不公开，故障保持为错误，仅两平台均缺失时回退官方缓存 |
 | NC-09 | 控制线上读取成本 | KV 读写关闭，元数据可从 GHCR 回源；NAR 由原生字节流转发，避免逐块进入 Wasm |
@@ -32,11 +32,11 @@
 ## 日常流程
 
 1. [构建工作流](../.github/workflows/build-nix-cache.yml) 先运行回归检查，固定私有仓库提交。定时和手动 `prewarm=true` 仅在这里临时更新一次 `flake.lock`，以加密产物传递，保留 1 天。
-2. 每个平台独立检出固定提交并验证锁文件摘要，安装 OCI 工具，等待回环代理就绪。
-3. 在各平台构建对应的私有系统配置。
+2. [平台调度](./build-systems.mjs) 从 `ci.builds.<system>.<manager>.<outputName>` 发现有配置的平台。管理器区分同名输出，只有平台决定 Runner。增删已有平台的实例只改私有 Nix 声明。新平台还需配置 Runner、缓存代理和读取网关。配置集合为空、缺少接口或有未映射的平台时，调度前失败。见 [ADR-0007](./docs/adr/0007-derive-builds-by-system.md)。
+3. 每个平台独立检出固定提交并验证锁文件摘要，安装 OCI 工具，等待回环代理就绪。一次 `nix build --keep-going` 构建本平台所有管理器的配置。实例名不进入公开矩阵或上传报告，Nix 日志仍可能包含名称。
 4. 保存本平台所有根产物和去重的运行时闭包，展开已实现的构建依赖。每个平台生成独立验收探针，分别上传并检查回执与签名。构建失败的平台跳过上传，其他平台继续。
-5. 按完整候选集合签名并上传，保存构建回执；数量、内容、引用及签名检查全部通过后结束构建。
-6. 发布节点收集两个平台的回执，用 `promote --track-uploads` 原子更新生产索引和时间账本，再下载两个平台探针并验签；构建流程不执行 GC 或全量存储扫描。
+5. 发布节点收集本轮各平台的回执与闭包，核对平台、签名公钥和上传条目。
+6. 本轮所有平台通过后，`promote --track-uploads` 统一发布生产索引和时间账本。逐个平台验证探针下载与签名，构建流程不执行 GC 或全量存储扫描。
 7. 构建和发布结束后，`report-uploads` 仅下载同次工作流各次运行尝试的计量 artifact，在 Run Summary 展示实际上传量及来源；构建或发布失败时仍可生成报告。
 8. 启用 `verify_closures` 或仓库变量 `NIXCACHE_VERIFY_FULL_CLOSURE=true` 时，从全新文件缓存下载各平台所有根产物的完整闭包，逐项核对内容与引用，再验证可信签名。
 
@@ -50,14 +50,14 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 
 | 入口 | 用途 | 触发方式 |
 | --- | --- | --- |
-| [build-nix-cache.yml](../.github/workflows/build-nix-cache.yml) | 双平台构建、签名上传、索引发布、实际上传量及按需完整验收 | 私有仓库 dispatch、每四小时定时预热、手动 |
+| [build-nix-cache.yml](../.github/workflows/build-nix-cache.yml) | 按平台构建、签名上传、索引发布、实际上传量及按需完整验收 | 私有仓库 dispatch、每四小时定时预热、手动 |
 | [gc-nix-cache.yml](../.github/workflows/gc-nix-cache.yml) | 按 3 天保留策略回收，记录路径明细及自身元数据上传量 | 北京时间每日 03:17（UTC 前一天 19:17）、手动 |
 | [report-nix-cache.yml](../.github/workflows/report-nix-cache.yml) | 只读统计当前及历史内容的可核算占用 | 北京时间每日 04:17（UTC 前一天 20:17）、手动 |
 | [deploy-nix-cache-worker.yml](../.github/workflows/deploy-nix-cache-worker.yml) | Worker 打包、本地 Wasm 回归、按需部署及部署后的线上小探针验收 | 手动；默认只打包，`deploy=true` 才部署并验收 |
 
 其他软件更新工作流与 Nix 缓存流程独立维护。
 
-定时仅表示触发时间，实际开始取决于调度与互斥队列。三个工作流顶层使用同一个固定组名、`queue: max` 和 `cancel-in-progress: false`，不按分支或工作流名拆组，也不重复设置任务级锁。正在构建、上传、发布、验收、回收或统计时，其他运行排队等待；多个构建之间也会排队，同次构建内的两个平台仍并行。队列最多容纳 100 个等待运行，满后新运行被取消；该排队机制见 [GitHub 并发文档](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)。
+定时仅表示触发时间，实际开始取决于调度与互斥队列。三个工作流顶层使用同一个固定组名、`queue: max` 和 `cancel-in-progress: false`，不按分支或工作流名拆组，也不重复设置任务级锁。正在构建、上传、发布、验收、回收或统计时，其他运行排队等待；多个构建之间也会排队，同次构建内的各平台仍并行。队列最多容纳 100 个等待运行，满后新运行被取消；该排队机制见 [GitHub 并发文档](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)。
 
 ## 读取路径与访问边界
 
@@ -71,7 +71,7 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 
 `proxy-session.sh` 负责代理启动、就绪检查和清理。普通构建启用缓存时和 `run` 命令会话均保留既有 Nix 配置，将连接等待预算设为 120 秒，避免构建及完整闭包的元数据请求排队耗尽默认 15 秒时限；并发上限和空闲超时保持原配置。元数据代理仅监听 `127.0.0.1:37516`，`ci-reader.mjs` 在 `127.0.0.1:37515` 接收 Nix 请求：元数据和会话注册交给原生代理，NAR 使用共享的原生范围读取实现直接访问 GHCR。`download-closure.sh` 只接受固定回环来源和文件缓存目标。
 
-完整验收在一次性远端 Runner 上执行，先清理预装的大工具链以提供空间；验证文件缓存使用 zstd，两个平台顺序验收并及时释放数据。本机不下载 NAR 或执行系统构建。
+完整验收在一次性远端 Runner 上执行，先清理预装的大工具链以提供空间；验证文件缓存使用 zstd，各平台顺序验收并及时释放数据。本机不下载 NAR 或执行系统构建。
 
 客户端认证、部署权限和凭据轮换见 [WORKER.md](./WORKER.md)。
 

@@ -24,8 +24,9 @@ export function expectedUploadSources(jobs) {
     const attempt = job.run_attempt;
     let key, label;
     if (executed(captureStep)) {
-      const system = {'Build Avalon':'aarch64-darwin', 'Build work-ubuntu':'x86_64-linux'}[job.name];
-      assert.ok(system, '未知构建平台');
+      const match = /^Build ([a-z0-9_-]+)$/.exec(job.name);
+      assert.ok(match, '未知构建平台');
+      const [, system] = match;
       key = `nixcache-upload-build-${system}-attempt-${attempt}`;
       label = `${system} 上传（第 ${attempt} 次运行）`;
     } else if (executed(publishStep)) {
