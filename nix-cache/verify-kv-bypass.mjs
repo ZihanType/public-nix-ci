@@ -1,3 +1,4 @@
+import { isNarRedirect } from './worker-nar-redirect.mjs';
 // 在 GitHub Runner 中运行真实 Wasm，验证禁用 KV 后元数据查询不再读取 KV。
 import assert from 'node:assert/strict';
 import { copyFileSync, readFileSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
@@ -14,6 +15,7 @@ const port = withoutBinding ? 8789 : 8788;
 if (withoutBinding) delete config.kv_namespaces;
 else config.kv_namespaces = [{ binding: 'NIXCACHE_KV', id: '00000000000000000000000000000000' }];
 config.main = 'worker-kv-test-entry.mjs';
+config.vars.NIXCACHE_NAR_DELIVERY = withoutBinding ? 'redirect' : 'proxy';
 config.vars.NIXCACHE_KV_READ = 'false';
 config.vars.NIXCACHE_KV_WRITE = 'false';
 const temporary = ['.dev.vars', 'worker-kv-test-entry.mjs', 'wrangler-kv-test.json'];
@@ -34,13 +36,34 @@ try {
     await new Promise(resolve => setTimeout(resolve, 1000));
   }
   assert.ok(ready, '测试 Worker 启动超时');
-  // 这是迁移验证中已经存在的 Darwin 手册产物；只读取 narinfo。
-  const response = await fetch(`http://127.0.0.1:${port}/7m12xrrnkq1ys71l5fx4slw63bsajyn1.narinfo`, {
+  // 两种模式均只允许访问符合消费者预算的无引用探针。
+  const probe = JSON.parse(readFileSync(resolve(process.env.RUNNER_TEMP, 'probe.json'), 'utf8'));
+  const meta = probe.narinfo_meta;
+  assert.equal(probe.system, 'aarch64-darwin');
+  assert.ok(meta.store_path.endsWith('-nixcache-probe') && !meta.references.length);
+  assert.ok(probe.nar_size <= 65536 && meta.file_size <= 65536);
+  const base = `http://127.0.0.1:${port}`;
+  const hash = meta.store_path.slice(11, 43);
+  const response = await fetch(`${base}/${hash}.narinfo`, {
     headers: { Authorization: credential }, signal: AbortSignal.timeout(60000),
   });
   const text = await response.text();
   assert.equal(response.status, 200, '真实 GHCR 元数据查询失败');
-  assert.match(text, /^StorePath: \/nix\/store\/7m12xrrnkq1ys71l5fx4slw63bsajyn1-/m);
+  assert.ok(text.includes('StorePath: ' + meta.store_path + '\n'));
+  const nar = await fetch(base + '/nar/' + meta.nar_basename, {
+    headers: { Authorization:credential, Range:'bytes=1-4' }, redirect:'manual', signal:AbortSignal.timeout(60000),
+  });
+  if (withoutBinding) {
+    assert.equal(nar.status, 307);
+    assert.equal(nar.headers.get('cache-control'), 'private, no-store');
+    assert.ok(isNarRedirect(nar.headers.get('location')));
+  } else {
+    assert.equal(nar.status, 206);
+    assert.equal(nar.headers.get('x-nixcache-stream'), 'native');
+    assert.equal(nar.headers.get('content-range'), 'bytes 1-4/' + meta.file_size);
+    assert.equal((await nar.arrayBuffer()).byteLength, 4);
+  }
+  assert.equal(nar.headers.get('X-Test-KV-Reads'), '0');
   const counter = response.headers.get('X-Test-KV-Reads');
   assert.match(counter ?? '', /^\d+$/, '缺少测试入口的 KV 计数器');
   const reads = Number(counter);

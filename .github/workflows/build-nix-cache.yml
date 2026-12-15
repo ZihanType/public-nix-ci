@@ -163,32 +163,17 @@ jobs:
             keep-derivations = true
             keep-outputs = true
 
-      - name: 安装固定版本的 OCI 缓存工具
-        uses: ZihanType/nixcache-oci/install@v2.0.0
-
       - name: 启动 Runner 内的 GHCR 读取代理
         id: ghcr-proxy
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          NIXCACHE_PROXY_UPSTREAM: https://cache.nixos.org
-        run: bash "$RUNNER_TEMP/public-ci/nix-cache/proxy-session.sh" start
-
-      - name: 启用已就绪的 GHCR 缓存
-        run: |
-          {
-            printf 'NIX_CONFIG<<NIXCACHE_CI_CONFIG\n'
-            printf '%s\n' "${NIX_CONFIG:-}"
-            printf 'extra-substituters = http://127.0.0.1:37515\n'
-            # 与 run 会话一致，允许大量元数据查询在连接队列中等待两分钟。
-            printf 'connect-timeout = 120\n'
-            printf 'NIXCACHE_CI_CONFIG\n'
-          } >> "$GITHUB_ENV"
+        uses: ZihanType/nixcache-oci/proxy@v3.0.0
+        with:
+          operation: start
+          repo: ${{ env.NIXCACHE_REPO }}
+          system: ${{ env.NIXCACHE_SYSTEM }}
+          upstream: https://cache.nixos.org
 
       - name: 构建本平台全部配置
-        run: |
-          node "$RUNNER_TEMP/public-ci/nix-cache/build-systems.mjs" build
-          echo "NIXCACHE_BUILD_FILE=$RUNNER_TEMP/build.json" >> "$GITHUB_ENV"
-          echo "NIXCACHE_CLOSURE_FILE=$RUNNER_TEMP/closure-$NIXCACHE_SYSTEM.json" >> "$GITHUB_ENV"
+        run: node "$RUNNER_TEMP/public-ci/nix-cache/build-systems.mjs" build
 
       - name: 确认上传目标为私有 GHCR 包
         env:
@@ -218,74 +203,24 @@ jobs:
           nix build --impure --expr "$NIXCACHE_PROBE_EXPR" --out-link ./result-nixcache-probe
           printf 'NIXCACHE_PROBE_PATH=%s\n' "$(readlink ./result-nixcache-probe)" >> "$GITHUB_ENV"
 
-      - name: 保存整个平台的运行时闭包元数据
-        run: node "$RUNNER_TEMP/public-ci/nix-cache/save-closure.mjs"
-      - name: 展开已实现的构建依赖并保存捕获元数据
-        run: node "$RUNNER_TEMP/public-ci/nix-cache/prepare-capture.mjs"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: nixcache-closure-${{ env.NIXCACHE_SYSTEM }}
-          path: ${{ env.NIXCACHE_CLOSURE_FILE }}
-          retention-days: 7
-          if-no-files-found: error
-          overwrite: true
-
       - name: 上传运行时及构建依赖并生成回执
-        id: capture
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
-          # 路径集合已用 --include-outputs 展开为完整闭包，上传或复用后统一续期。
-          NIXCACHE_CAPTURE_MODE: roots-only
-          NIXCACHE_STRICT_CLOSURE: 'true'
-          NIXCACHE_REGISTRY: ghcr.io
-          NIXCACHE_PROXY_URL: http://127.0.0.1:37515
-          # 不使用快照差集过滤，确保已恢复到 store 的目标闭包也接受检查。
-          NIXCACHE_SNAPSHOT_PATH: ${{ runner.temp }}/nixcache-empty-snapshot
-          NIXCACHE_UPLOAD_JOURNAL_DIR: ${{ runner.temp }}/nixcache-uploads
-          NIXCACHE_OUTPUT_RECEIPT: ${{ runner.temp }}/receipt-${{ env.NIXCACHE_SYSTEM }}.json
-        run: bash "$RUNNER_TEMP/public-ci/nix-cache/capture-session.sh"
-
-      - name: 保存本平台各次尝试的上传计量
-        if: always() && steps.capture.outcome != 'skipped'
-        uses: actions/upload-artifact@v7
+        uses: ZihanType/nixcache-oci/capture@v3.0.0
         with:
-          name: nixcache-upload-build-${{ env.NIXCACHE_SYSTEM }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/nixcache-uploads/*.jsonl
-          retention-days: 7
-          if-no-files-found: error
-
-      - name: 保存上传回执
-        if: always() && steps.capture.outcome != 'skipped'
-        uses: actions/upload-artifact@v7
-        with:
-          name: nixcache-receipt-${{ env.NIXCACHE_SYSTEM }}
-          path: ${{ runner.temp }}/receipt-${{ env.NIXCACHE_SYSTEM }}.json
-          retention-days: 1
-          overwrite: true
-
-      - name: 检查上传完整性和签名
-        run: |
-          jq -e \
-            --arg system "$NIXCACHE_SYSTEM" \
-            --arg repo "$NIXCACHE_REPO" \
-            --arg key "$NIXCACHE_PUBLIC_KEY" \
-            --arg probe "$NIXCACHE_PROBE_PATH" \
-            --argjson candidates "$(jq '.capturePaths | length' "$NIXCACHE_CLOSURE_FILE")" '
-              .system == $system and .repo == $repo and .public_key == $key
-              and .stats.built_paths == .stats.uploaded_blobs
-              and (.new_entries | length) == .stats.uploaded_blobs
-              and (.active_gc_roots | length) == $candidates
-              and any(.new_entries[]; .narinfo_meta.store_path == $probe)
-              and all(.new_entries[];
-                any(.narinfo_meta.signatures[]; startswith(($key | split(":")[0]) + ":")))
-            ' "$RUNNER_TEMP/receipt-$NIXCACHE_SYSTEM.json"
-          node "$RUNNER_TEMP/public-ci/nix-cache/receipt-metadata.mjs" \
-            "$NIXCACHE_CLOSURE_FILE" "$RUNNER_TEMP/receipt-$NIXCACHE_SYSTEM.json"
+          repo: ${{ env.NIXCACHE_REPO }}
+          system: ${{ env.NIXCACHE_SYSTEM }}
+          public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          input-id: ${{ env.NIXCACHE_REVISION }}-${{ env.NIXCACHE_LOCK_HASH }}
+          build-json: ${{ runner.temp }}/build.json
+          probe: ${{ env.NIXCACHE_PROBE_PATH }}
+          metrics: 'true'
 
       - name: 停止 Runner 内的 GHCR 读取代理
         if: always() && steps.ghcr-proxy.outcome == 'success'
-        run: bash "$RUNNER_TEMP/public-ci/nix-cache/proxy-session.sh" stop
+        uses: ZihanType/nixcache-oci/proxy@v3.0.0
+        with:
+          operation: stop
+          system: ${{ env.NIXCACHE_SYSTEM }}
 
   publish-index:
     timeout-minutes: 90
@@ -297,9 +232,7 @@ jobs:
       actions: read
       packages: write
     env:
-      GH_TOKEN: ${{ github.token }}
-      GITHUB_TOKEN: ${{ github.token }}
-      NIXCACHE_TARGETS: ${{ needs.validate-runtime.outputs.targets }}
+      SYSTEMS: ${{ join(fromJSON(needs.validate-runtime.outputs.targets).*.system, ',') }}
       NIXCACHE_REVISION: ${{ needs.validate-runtime.outputs.revision }}
       NIXCACHE_LOCK_HASH: ${{ needs.validate-runtime.outputs.lock_hash }}
     steps:
@@ -310,59 +243,22 @@ jobs:
       - name: 安装 Nix
         uses: cachix/install-nix-action@v32
 
-      - name: 验证代理元数据排队与会话清理
-        run: node --test nix-cache/tests/proxy-session.test.mjs nix-cache/tests/prepare-capture.test.mjs
-
-      - name: 安装固定版本的 OCI 缓存工具
-        uses: ZihanType/nixcache-oci/install@v2.0.0
-
-      - name: 收集本轮各平台的回执与闭包并检查冲突
-        run: |
-          jq -er '.[] | .system' <<< "$NIXCACHE_TARGETS" > "$RUNNER_TEMP/systems.txt"
-          while read -r system <&3; do
-            for kind in closure receipt; do
-              gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-                --name "nixcache-$kind-$system" --dir "$RUNNER_TEMP/${kind}s" || {
-                echo '::error::无法取得有效回执或闭包，请重新运行完整工作流。'
-                exit 1
-              }
-            done
-          done 3< "$RUNNER_TEMP/systems.txt"
-          node nix-cache/check-promotion.mjs
-
-      - name: 准备发布计量与索引元数据目录
-        run: |
-          mkdir -p "$RUNNER_TEMP/nixcache-uploads" "$RUNNER_TEMP/nixcache-metadata"
-          printf 'NIXCACHE_UPLOAD_JOURNAL=%s/nixcache-uploads/publish.jsonl\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          # 每次运行只在本 Runner 复用校验过的元数据，不传输 NAR 或凭据。
-          printf 'NIXCACHE_METADATA_CACHE_DIR=%s/nixcache-metadata\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: 统一发布生产索引
-        id: promote
-        run: |
-          nixcache-builder promote --track-uploads --repo "$NIXCACHE_REPO" \
-            --receipts-dir "$RUNNER_TEMP/receipts" --target-tag cache-index
-
-      - name: 保存索引发布的上传计量
-        if: always() && (steps.promote.outcome == 'success' || steps.promote.outcome == 'failure' || steps.promote.outcome == 'cancelled')
-        uses: actions/upload-artifact@v7
+        uses: ZihanType/nixcache-oci/promote@v3.0.0
         with:
-          name: nixcache-upload-publish-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/nixcache-uploads/*.jsonl
-          retention-days: 7
-          if-no-files-found: error
+          repo: ${{ env.NIXCACHE_REPO }}
+          public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
+          input-id: ${{ env.NIXCACHE_REVISION }}-${{ env.NIXCACHE_LOCK_HASH }}
+          systems: ${{ env.SYSTEMS }}
+          track-uploads: 'true'
+          metrics: 'true'
 
       - name: 验证每个平台探针的远端下载及签名
-        run: |
-          while read -r system <&3; do
-            export NIXCACHE_SYSTEM="$system"
-            probe=$(jq -er .probe "$RUNNER_TEMP/closures/closure-$system.json")
-            store="file://$RUNNER_TEMP/verified-$system"
-            bash nix-cache/proxy-session.sh run nix copy --from http://127.0.0.1:37515 --to "$store" \
-              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$probe"
-            nix store verify --store "$store" --sigs-needed 1 \
-              --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$probe"
-          done 3< "$RUNNER_TEMP/systems.txt"
+        uses: ZihanType/nixcache-oci/verify@v3.0.0
+        with:
+          repo: ${{ env.NIXCACHE_REPO }}
+          public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
+          systems: ${{ env.SYSTEMS }}
 
       - name: 为完整验证腾出远端 Runner 空间
         if: vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures)
@@ -370,15 +266,12 @@ jobs:
 
       - name: 完整验证各平台的全部运行时闭包
         if: vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures)
-        run: |
-          export NIXCACHE_PROXY_UPSTREAM=https://cache.nixos.org
-          while read -r system <&3; do
-            export NIXCACHE_SYSTEM="$system"
-            export NIXCACHE_CLOSURE_FILE="$RUNNER_TEMP/closures/closure-$system.json"
-            export NIXCACHE_VERIFIED_STORE="file://$RUNNER_TEMP/verified-closure-$system?compression=zstd&compression-level=1"
-            bash nix-cache/proxy-session.sh run bash nix-cache/download-closure.sh
-            rm -rf "$RUNNER_TEMP/verified-closure-$system"
-          done 3< "$RUNNER_TEMP/systems.txt"
+        uses: ZihanType/nixcache-oci/verify@v3.0.0
+        with:
+          repo: ${{ env.NIXCACHE_REPO }}
+          public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
+          systems: ${{ env.SYSTEMS }}
+          full: 'true'
 
   report-uploads:
     name: 本次构建实际上传量
@@ -389,35 +282,11 @@ jobs:
     permissions:
       contents: read
       actions: read
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '26'
-      - name: 准备上传计量路径
-        run: |
-          {
-            printf 'NIXCACHE_JOBS_FILE=%s/nixcache-jobs.json\n' "$RUNNER_TEMP"
-            printf 'NIXCACHE_UPLOADS_DIR=%s/upload-metrics\n' "$RUNNER_TEMP"
-            printf 'NIXCACHE_REPORT_FILE=%s/upload-report.json\n' "$RUNNER_TEMP"
-          } >> "$GITHUB_ENV"
-      - name: 收集整个运行各次尝试的上传计量
+      - name: 在 Summary 汇总各次尝试的实际上传量
+        uses: ZihanType/nixcache-oci/report@v3.0.0
         continue-on-error: true
-        run: |
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" \
-            | jq '[.[].jobs[]]' > "$NIXCACHE_JOBS_FILE"
-          bash nix-cache/collect-upload-metrics.sh
-      - name: 在 Summary 展示本次实际上传量
-        # 计量缺失仍告警并保存已知值，不改变已完成发布的结果。
-        continue-on-error: true
-        run: node nix-cache/upload-report.mjs
-      - name: 保存可复核的上传计量报告
-        if: always()
-        uses: actions/upload-artifact@v7
         with:
-          name: nixcache-upload-report-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/upload-report.json
-          retention-days: 7
-          if-no-files-found: warn
+          kind: metrics
+          capture-step: 上传运行时及构建依赖并生成回执
+          publish-step: 统一发布生产索引

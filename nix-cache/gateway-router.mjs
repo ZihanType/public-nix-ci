@@ -27,7 +27,7 @@ export async function routeCache(request, env, upstreamFetch = fetch) {
   const isNarinfo = /^\/[0123456789abcdfghijklmnpqrsvwxyz]{32}\.narinfo$/.test(path);
   if (isNarinfo || isNar) {
     const headers = new Headers();
-    if (request.headers.has('Range')) headers.set('Range', request.headers.get('Range'));
+    for (const key of ['Range', 'If-Range']) if (request.headers.has(key)) headers.set(key, request.headers.get(key));
     // 不传递客户端认证信息；上游地址固定，不接收用户提供的代理目标。
     return upstreamFetch(new Request('https://cache.nixos.org' + path, { headers }));
   }

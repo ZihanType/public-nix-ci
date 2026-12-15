@@ -21,6 +21,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  NIXCACHE_REPO: zihantype/public-nix-ci-private
   NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
   # npm 和 npx 共同使用明确的 Wrangler 原生工具安装脚本清单。
   NPM_CONFIG_USERCONFIG: ${{ github.workspace }}/nix-cache/wrangler.npmrc
@@ -38,7 +39,7 @@ jobs:
         run: node --test nix-cache/tests/*.test.mjs
       - name: 获取并校验发行版 Worker 核心
         id: worker-core
-        uses: ZihanType/nixcache-oci/worker@v2.0.0
+        uses: ZihanType/nixcache-oci/worker@v3.0.0
         with:
           path: worker-package
       - name: 复用已验证的 Worker 最终产物
@@ -47,11 +48,11 @@ jobs:
         with:
           path: worker-package
           # 必须精确匹配全部打包输入，不允许用旧版本产物回退。
-          key: nixcache-worker-package-v2-${{ steps.worker-core.outputs.digest }}-${{ hashFiles('nix-cache/worker-*.mjs', 'nix-cache/native-blob.mjs', 'nix-cache/gateway-*.mjs', 'nix-cache/prepare-workers.mjs', 'nix-cache/smoke-worker.mjs', 'nix-cache/verify-kv-bypass.mjs', 'nix-cache/wrangler.npmrc', 'nix-cache/tests/worker-kv-runtime-entry.mjs', '.github/workflows/deploy-nix-cache-worker.yml') }}
+          key: nixcache-worker-package-v3-${{ steps.worker-core.outputs.digest }}-${{ hashFiles('nix-cache/worker-*.mjs', 'nix-cache/gateway-*.mjs', 'nix-cache/prepare-workers.mjs', 'nix-cache/smoke-worker.mjs', 'nix-cache/verify-kv-bypass.mjs', 'nix-cache/wrangler.npmrc', 'nix-cache/tests/worker-kv-runtime-entry.mjs', '.github/workflows/deploy-nix-cache-worker.yml') }}
       - name: 添加私有认证与双平台路由入口
         if: steps.worker-package-cache.outputs.cache-hit != 'true'
         run: |
-          cp nix-cache/worker-auth.mjs nix-cache/worker-entry.mjs nix-cache/worker-cache.mjs nix-cache/worker-nar-redirect.mjs nix-cache/native-blob.mjs worker-package/
+          cp nix-cache/worker-auth.mjs nix-cache/worker-entry.mjs nix-cache/worker-nar-redirect.mjs worker-package/
           cp nix-cache/gateway-*.mjs worker-package/
       - name: 检查 Wrangler 打包
         if: steps.worker-package-cache.outputs.cache-hit != 'true'
@@ -67,12 +68,16 @@ jobs:
           worker_pid=$!
           trap 'kill "$worker_pid" 2>/dev/null || true; rm -f worker-package/.dev.vars' EXIT
           node nix-cache/smoke-worker.mjs || { cat "$RUNNER_TEMP/worker-runtime.log"; exit 1; }
+      - uses: ZihanType/nixcache-oci/install@v3.0.0
+        if: steps.worker-package-cache.outputs.cache-hit != 'true'
       - name: 验证真实元数据请求绕过 KV
         if: steps.worker-package-cache.outputs.cache-hit != 'true'
         env:
           NIXCACHE_GHCR_READ_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
           NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
         run: |
+          GITHUB_TOKEN="$NIXCACHE_GHCR_READ_TOKEN" nixcache-builder probe --system aarch64-darwin \
+            --suffix=-nixcache-probe --max-bytes 65536 --output "$RUNNER_TEMP/probe.json"
           node nix-cache/verify-kv-bypass.mjs
           node nix-cache/verify-kv-bypass.mjs --without-kv
       - name: 清理打包验证临时文件
@@ -191,6 +196,7 @@ jobs:
           visibility=$(gh api users/ZihanType/packages/container/public-nix-ci-private%2Fnix-cache --jq .visibility)
           test "$visibility" = private
       - uses: cachix/install-nix-action@v32
+      - uses: ZihanType/nixcache-oci/install@v3.0.0
       - name: 验证认证边界并下载真实缓存
         env:
           NIXCACHE_GHCR_READ_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
@@ -202,6 +208,8 @@ jobs:
           export NIXCACHE_PROBE_FILE="$RUNNER_TEMP/reader-probe"
           trap 'rm -f "$NIXCACHE_NETRC_FILE"' EXIT
           # 每个平台只验证一个 <=64KiB 且无引用的小探针；失败即停止。
+          GITHUB_TOKEN="$NIXCACHE_GHCR_READ_TOKEN" nixcache-builder probe --system "$NIXCACHE_SYSTEM" \
+            --suffix=-nixcache-probe --max-bytes 65536 --output "$RUNNER_TEMP/probe.json"
           node nix-cache/verify-worker.mjs
           path=$(cat "$NIXCACHE_PROBE_FILE")
           store="file://$RUNNER_TEMP/reader-verified"

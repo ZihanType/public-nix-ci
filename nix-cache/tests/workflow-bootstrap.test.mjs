@@ -1,11 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-
 test('构建、GC、统计整体共用固定排队锁，同次构建按发现的平台并行', () => {
   const read = name => readFileSync(new URL('../../.github/workflows/' + name, import.meta.url), 'utf8');
   const build = read('build-nix-cache.yml'), gc = read('gc-nix-cache.yml'), report = read('report-nix-cache.yml');
@@ -21,15 +17,23 @@ test('构建、GC、统计整体共用固定排队锁，同次构建按发现的
   assert.equal(build.match(/nix flake update --flake/g)?.length, 1);
   assert.ok(build.indexOf('nix flake update --flake') < build.indexOf('build-systems.mjs plan'));
   assert.match(build, /ref: .*needs.validate-runtime.outputs.revision/);
-  assert.ok(build.indexOf('check-promotion.mjs') > 0 && build.indexOf('check-promotion.mjs') < build.indexOf('nixcache-builder promote'));
-  assert.doesNotMatch(build, /nixcache-oci\/gc@|node nix-cache\/cache-size\.mjs/);
-  assert.match(build, /node nix-cache\/upload-report\.mjs/);
+  for (const workflow of [build,gc,report,read('deploy-nix-cache-worker.yml')]) {
+    const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v3.0.0'));
+  }
+  assert.ok(build.includes('nixcache-oci/capture@') && build.includes('nixcache-oci/promote@'));
+  assert.equal(build.match(/public-key: .*env.NIXCACHE_PUBLIC_KEY/g)?.length,4);
+  assert.equal(build.match(/input-id: .*NIXCACHE_REVISION.*NIXCACHE_LOCK_HASH/g)?.length,2);
+  assert.ok(build.includes("track-uploads: 'true'"));
+  assert.doesNotMatch(build, /unsigned:|nixcache-oci\/gc@|kind: inventory/);
+  assert.match(build, /kind: metrics/);
+  assert.match(gc, /retention-days: '3'/);
   assert.match(gc, /cron: '17 19 \* \* \*'/);
   assert.match(gc, /max-deletions: '1000'/);
   assert.match(report, /cron: '17 20 \* \* \*'/);
   for (const workflow of [gc,report]) assert.match(workflow, /^  workflow_dispatch:/m);
   assert.doesNotMatch(report, /continue-on-error|collect-upload-metrics|needs:/);
-  assert.match(report, /if: always\(\)/);
+  assert.match(report, /kind: inventory/);
 });
 
 test('安装代理工具前，Nix 不能请求尚未启动的回环缓存', async () => {
@@ -57,21 +61,9 @@ test('安装代理工具前，Nix 不能请求尚未启动的回环缓存', asyn
   assert.deepEqual(refused, [], '安装工具时代理尚未启动，不应把它配置成可用缓存');
 });
 
-test('代理就绪后才把回环缓存传给后续步骤，保留既有 NIX_CONFIG', () => {
-  const workflow = readFileSync(new URL('../../.github/workflows/build-nix-cache.yml', import.meta.url), 'utf8');
-  const start = workflow.indexOf('      - name: 启动 Runner 内的 GHCR 读取代理');
-  const enable = workflow.indexOf('      - name: 启用已就绪的 GHCR 缓存');
-  assert.ok(start > 0 && enable > start);
-  const block = workflow.slice(enable).split('\n      - name:')[0];
-  const script = block.split('        run: |\n')[1].split('\n').map(line => line.replace(/^          /, '')).join('\n');
-  const directory = mkdtempSync(join(tmpdir(), 'nixcache-bootstrap-test-'));
-  try {
-    const output = join(directory, 'github-env');
-    const result = spawnSync('bash', ['-c', script], { env: { ...process.env, GITHUB_ENV: output, NIX_CONFIG: 'max-jobs = 1\nkeep-outputs = false' }, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-    const lines = readFileSync(output, 'utf8').trim().split('\n');
-    const marker = lines[0].split('<<')[1];
-    assert.equal(lines.pop(), marker);
-    assert.deepEqual(lines.slice(1), ['max-jobs = 1', 'keep-outputs = false', 'extra-substituters = http://127.0.0.1:37515', 'connect-timeout = 120']);
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+test('私有任务仅在代理就绪后构建，失败时仍清理代理', () => {
+  const build = readFileSync(new URL('../../.github/workflows/build-nix-cache.yml', import.meta.url), 'utf8');
+  assert.match(build, /operation: start[\s\S]+build-systems\.mjs" build[\s\S]+if: always\(\) && steps.ghcr-proxy.outcome == 'success'[\s\S]+operation: stop/);
+  assert.ok(build.indexOf('确认上传目标为私有') < build.indexOf('nixcache-oci/capture@'));
+  assert.ok(build.includes('upstream: https://cache.nixos.org'));
 });
