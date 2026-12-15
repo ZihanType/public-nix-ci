@@ -1,10 +1,9 @@
 // 对比全新文件缓存中实际取得的依赖、NAR 散列与原始闭包，不能只核对根路径。
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { queryClosure } from './save-closure.mjs';
 const expected = JSON.parse(readFileSync(process.env.NIXCACHE_CLOSURE_FILE, 'utf8'));
-const data = JSON.parse(execFileSync('nix', ['path-info', '--store', process.env.NIXCACHE_VERIFIED_STORE, '--recursive', '--json', '--json-format', '1', expected.root], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }));
-const paths = Array.isArray(data) ? data : Object.entries(data).map(([path, item]) => ({ path, ...item }));
+const paths = queryClosure(expected.roots, undefined, process.env.NIXCACHE_VERIFIED_STORE);
 const actual = new Map(paths.map(item => [item.path, item]));
 assert.equal(actual.size, expected.paths.length, '闭包路径数量不一致');
 for (const path of expected.paths) {

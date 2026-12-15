@@ -6,10 +6,15 @@ set -euo pipefail
 : "${NIXCACHE_VERIFIED_STORE:?需要全新的验证缓存}"
 : "${NIXCACHE_PUBLIC_KEY:?需要可信缓存公钥}"
 [[ "$NIXCACHE_VERIFIED_STORE" == file://* ]] || { echo '验证结果必须写入文件缓存。' >&2; exit 1; }
-root=$(jq -r .root "$NIXCACHE_CLOSURE_FILE")
+roots=()
+while IFS= read -r root; do
+  [[ "$root" == /nix/store/* ]] || exit 1
+  roots+=("$root")
+done < <(jq -r '.roots[]' "$NIXCACHE_CLOSURE_FILE")
+[[ ${#roots[@]} -gt 0 ]] || { echo '该平台没有根产物。' >&2; exit 1; }
 nix copy --from "$NIXCACHE_PROXY_URL" --to "$NIXCACHE_VERIFIED_STORE" \
   --option narinfo-cache-negative-ttl 0 \
-  --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$root"
+  --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "${roots[@]}"
 nix store verify --store "$NIXCACHE_VERIFIED_STORE" --recursive --sigs-needed 1 \
-  --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "$root"
+  --extra-trusted-public-keys "$NIXCACHE_PUBLIC_KEY" "${roots[@]}"
 node "$(dirname "$0")/verify-closure.mjs"

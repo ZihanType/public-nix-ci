@@ -191,7 +191,10 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build ${{ matrix.target.name }}
-        run: nix build --json "path:.#${{ matrix.target.flake_namespace }}.${{ matrix.target.name }}${{ matrix.target.flake_suffix }}" > "$RUNNER_TEMP/build-$NIXCACHE_SYSTEM.json"
+        run: |
+          nix build --json "path:.#${{ matrix.target.flake_namespace }}.${{ matrix.target.name }}${{ matrix.target.flake_suffix }}" > "$RUNNER_TEMP/build.json"
+          echo "NIXCACHE_BUILD_FILE=$RUNNER_TEMP/build.json" >> "$GITHUB_ENV"
+          echo "NIXCACHE_CLOSURE_FILE=$RUNNER_TEMP/closure-$NIXCACHE_SYSTEM.json" >> "$GITHUB_ENV"
 
       - name: 确认上传目标为私有 GHCR 包
         env:
@@ -221,20 +224,16 @@ jobs:
           nix build --impure --expr "$NIXCACHE_PROBE_EXPR" --out-link ./result-nixcache-probe
           printf 'NIXCACHE_PROBE_PATH=%s\n' "$(readlink ./result-nixcache-probe)" >> "$GITHUB_ENV"
 
-      - name: 保存完整系统闭包元数据
-        env:
-          NIXCACHE_CLOSURE_FILE: ${{ runner.temp }}/closure-${{ matrix.target.system }}.json
+      - name: 保存整个平台的运行时闭包元数据
         run: node "$RUNNER_TEMP/public-ci/nix-cache/save-closure.mjs"
       - name: 展开已实现的构建依赖并保存捕获元数据
-        env:
-          NIXCACHE_BUILD_FILE: ${{ runner.temp }}/build-${{ matrix.target.system }}.json
-          NIXCACHE_CLOSURE_FILE: ${{ runner.temp }}/closure-${{ matrix.target.system }}.json
         run: node "$RUNNER_TEMP/public-ci/nix-cache/prepare-capture.mjs"
       - uses: actions/upload-artifact@v7
         with:
-          name: nixcache-closure-${{ matrix.target.system }}
-          path: ${{ runner.temp }}/closure-${{ matrix.target.system }}.json
+          name: nixcache-closure-${{ env.NIXCACHE_SYSTEM }}
+          path: ${{ env.NIXCACHE_CLOSURE_FILE }}
           retention-days: 7
+          if-no-files-found: error
           overwrite: true
 
       - name: 上传运行时及构建依赖并生成回执
@@ -278,7 +277,7 @@ jobs:
             --arg repo "$NIXCACHE_REPO" \
             --arg key "$NIXCACHE_PUBLIC_KEY" \
             --arg probe "$NIXCACHE_PROBE_PATH" \
-            --argjson candidates "$(jq '.capturePaths | length' "$RUNNER_TEMP/closure-$NIXCACHE_SYSTEM.json")" '
+            --argjson candidates "$(jq '.capturePaths | length' "$NIXCACHE_CLOSURE_FILE")" '
               .system == $system and .repo == $repo and .public_key == $key
               and .stats.built_paths == .stats.uploaded_blobs
               and (.new_entries | length) == .stats.uploaded_blobs
@@ -288,7 +287,7 @@ jobs:
                 any(.narinfo_meta.signatures[]; startswith(($key | split(":")[0]) + ":")))
             ' "$RUNNER_TEMP/receipt-$NIXCACHE_SYSTEM.json"
           node "$RUNNER_TEMP/public-ci/nix-cache/receipt-metadata.mjs" \
-            "$RUNNER_TEMP/closure-$NIXCACHE_SYSTEM.json" "$RUNNER_TEMP/receipt-$NIXCACHE_SYSTEM.json"
+            "$NIXCACHE_CLOSURE_FILE" "$RUNNER_TEMP/receipt-$NIXCACHE_SYSTEM.json"
 
       - name: 停止 Runner 内的 GHCR 读取代理
         if: always() && steps.ghcr-proxy.outcome == 'success'
@@ -372,7 +371,7 @@ jobs:
         if: vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures)
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
 
-      - name: 完整验证两个系统闭包
+      - name: 完整验证各平台的全部运行时闭包
         if: vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures)
         run: |
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \

@@ -5,6 +5,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { prepareCapture } from '../prepare-capture.mjs';
+import { runtimeClosure } from '../save-closure.mjs';
+
+test('同平台保留所有根产物，重复实例及共享的运行时依赖只捕获一次', () => {
+  const [first, second, shared, probe] = ['first','second','shared','probe'].map(name => '/nix/store/' + 'a'.repeat(32) + '-' + name);
+  const build = [first, second, first].map(out => ({ outputs: {out}, drvPath: out + '.drv' }));
+  const paths = [first, second, shared].map(path => ({path}));
+  const closure = runtimeClosure(build, () => JSON.stringify(paths));
+  assert.deepEqual(closure.roots, [first, second]);
+  const prepared = prepareCapture({ build, closure, probe, run(command, args) {
+    if (command === 'nix-store') {
+      assert.ok([first, second, first + '.drv', second + '.drv'].every(path => args.includes(path)));
+      return [first, shared, second, shared, probe].join('\n');
+    }
+    return JSON.stringify([...paths, {path:probe}]);
+  } });
+  assert.equal(prepared.capturePaths.length, 4);
+  assert.throws(() => runtimeClosure(build, () => JSON.stringify([{path:first}])), /缺少根/);
+});
 
 // 只在安装了 Nix 的远端任务运行：构建几个字节的产物，不下载依赖。
 test('捕获运行时不引用的真实构建依赖，保留其内容元数据和 GC 根', { skip: spawnSync('nix', ['--version']).status !== 0 }, () => {
@@ -21,7 +39,7 @@ test('捕获运行时不引用的真实构建依赖，保留其内容元数据�
     const data = JSON.parse(run('nix', ['path-info', '--json', '--json-format', '1', '--recursive', root], { encoding: 'utf8' }));
     const paths = Array.isArray(data) ? data : Object.entries(data).map(([path, item]) => ({ path, ...item }));
     assert.equal(paths.length, 1, '构建工具不应进入应用运行时闭包');
-    const prepared = prepareCapture({ build, closure: { system: 'test', root, paths }, probe: root, run });
+    const prepared = prepareCapture({ build, closure: { system: 'test', roots:[root], paths }, probe: root, run });
     const tool = prepared.capturePaths.find(item => item.path.endsWith('-nixcache-build-only-tool'));
     assert.ok(tool && tool.narSize > 0 && tool.narHash);
     const alias = prepared.capturePaths.find(item => item.path.endsWith('-nixcache-build-only-alias'));
