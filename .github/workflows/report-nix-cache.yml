@@ -19,13 +19,15 @@ jobs:
   report-cache:
     name: GHCR 存储占用报告
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 49569654495 用 25 分 35 秒耗尽 30000 次请求。按双倍预算留出核验和保存报告的时间。
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: read
     steps:
       - name: 在 Summary 展示 GHCR 可核算占用
-        uses: ZihanType/nixcache-oci/report@v3.1.0
+        uses: ZihanType/nixcache-oci/report@v3.2.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           kind: inventory
+          request-budget: '60000'
