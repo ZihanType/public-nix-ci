@@ -31,9 +31,9 @@
 
 ## 日常流程
 
-1. [build-nix-cache.yml](../.github/workflows/build-nix-cache.yml) 先验证读取与发布边界，再为两个平台安装 fork 的固定发行版工具，不在本仓库编译 Rust。
-2. Runner 安装 OCI 工具，启动回环读取代理并等待就绪，再为后续 Nix 命令启用该缓存。
-3. 从私有仓库构建系统。定时预热和手动 `prewarm=true` 会临时更新 `flake.lock`，不提交该更新。
+1. [构建工作流](../.github/workflows/build-nix-cache.yml) 先运行回归检查，固定私有仓库提交。定时和手动 `prewarm=true` 仅在这里临时更新一次 `flake.lock`，以加密产物传递，保留 1 天。
+2. 每个平台独立检出固定提交并验证锁文件摘要，安装 OCI 工具，等待回环代理就绪。
+3. 在各平台构建对应的私有系统配置。
 4. 保存系统构建记录，创建包含运行编号和平台的小型验收探针；分别记录运行时闭包及已实现的构建依赖元数据。
 5. 按完整候选集合签名并上传，保存构建回执；数量、内容、引用及签名检查全部通过后结束构建。
 6. 发布节点收集两个平台的回执，用 `promote --track-uploads` 原子更新生产索引和时间账本，再下载两个平台探针并验签；构建流程不执行 GC 或全量存储扫描。
@@ -167,6 +167,7 @@ OCI 安装 Action 使用完整发行标签 `ZihanType/nixcache-oci/install@v2.0.
 | 配置 | 来源 | 用途 |
 | --- | --- | --- |
 | `PRIVATE_REPO_ACCESS_TOKEN` | GitHub Secret | 检出私有系统配置仓库 |
+| `NIXCACHE_LOCK_KEY` | GitHub Secret | 预热锁文件的 AES-256-GCM 专用密钥，32 个随机字节的小写十六进制编码。轮换前先等待旧运行结束 |
 | `NIX_SIGNING_KEY` | GitHub Secret | 为发布内容签名，私钥不进入 Git |
 | `NIXCACHE_PUBLIC_KEY` | 工作流配置 | 验证内容及签名身份 |
 | `GITHUB_TOKEN` | 单次工作流凭据 | CI 读取或写入私有 GHCR |

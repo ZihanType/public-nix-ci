@@ -1,0 +1,49 @@
+// 各平台固定使用同一私有提交和锁文件，预热时只传递密文。
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+// AES-256-GCM 使用 32 字节密钥、96 位随机 IV 和 128 位认证标签。
+const ivSize = 12, tagSize = 16;
+function keyBytes(hex) {
+  if (!/^[a-f0-9]{64}$/.test(hex)) throw new Error('缺少有效的 NIXCACHE_LOCK_KEY');
+  return Buffer.from(hex, 'hex');
+}
+
+export function seal(lock, key, context) {
+  const iv = randomBytes(ivSize);
+  const cipher = createCipheriv('aes-256-gcm', keyBytes(key), iv);
+  cipher.setAAD(Buffer.from(context));
+  const ciphertext = Buffer.concat([cipher.update(lock), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]);
+}
+
+export function unseal(data, key, context) {
+  const cipher = createDecipheriv('aes-256-gcm', keyBytes(key), data.subarray(0, ivSize));
+  cipher.setAAD(Buffer.from(context));
+  cipher.setAuthTag(data.subarray(ivSize, ivSize + tagSize));
+  return Buffer.concat([cipher.update(data.subarray(ivSize + tagSize)), cipher.final()]);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { RUNNER_TEMP, GITHUB_OUTPUT, GITHUB_RUN_ID, NIXCACHE_REVISION,
+    NIXCACHE_LOCK_KEY, NIXCACHE_LOCK_HASH, NIXCACHE_PREWARM } = process.env;
+  const context = GITHUB_RUN_ID + '/' + NIXCACHE_REVISION;
+  const prewarm = NIXCACHE_PREWARM === 'true';
+  const encrypted = join(RUNNER_TEMP, 'flake.lock.enc');
+  const digest = lock => createHash('sha256').update(lock).digest('hex');
+  if (process.argv[2] === 'save') {
+    const lock = readFileSync('flake.lock');
+    if (prewarm) writeFileSync(encrypted, seal(lock, NIXCACHE_LOCK_KEY, context));
+    appendFileSync(GITHUB_OUTPUT, 'lock_hash=' + digest(lock) + '\n');
+  } else if (process.argv[2] === 'restore') {
+    try {
+      const lock = prewarm ? unseal(readFileSync(encrypted), NIXCACHE_LOCK_KEY, context) : readFileSync('flake.lock');
+      if (digest(lock) !== NIXCACHE_LOCK_HASH) throw new Error('锁文件摘要不一致');
+      if (prewarm) writeFileSync('flake.lock', lock);
+    } catch {
+      throw new Error('无法验证本轮锁文件，请重新运行完整工作流');
+    }
+  } else throw new Error('需要指定 save 或 restore');
+}

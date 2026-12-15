@@ -17,6 +17,8 @@ test('构建、GC、统计整体共用固定排队锁，同次构建双平台仍
     assert.doesNotMatch(workflow, /^    concurrency:/m, '子任务不能与父工作流重复获取同一锁');
   }
   assert.match(build, /fail-fast: false[\s\S]*matrix:[\s\S]*system: aarch64-darwin[\s\S]*system: x86_64-linux/);
+  assert.equal(build.match(/nix flake update --flake/g)?.length, 1);
+  assert.match(build, /ref: .*needs.validate-runtime.outputs.revision/);
   assert.doesNotMatch(build, /nixcache-oci\/gc@|node nix-cache\/cache-size\.mjs/);
   assert.match(build, /node nix-cache\/upload-report\.mjs/);
   assert.match(gc, /cron: '17 19 \* \* \*'/);

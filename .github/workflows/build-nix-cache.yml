@@ -27,13 +27,17 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  NIXCACHE_PREWARM: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prewarm) }}
   NIXCACHE_REPO: zihantype/public-nix-ci-private
   # 第一步生成的专用公钥；对应私钥只保存在 NIX_SIGNING_KEY Secret 中。
   NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
 
 jobs:
   validate-runtime:
-    name: 检查缓存读取与发布边界
+    name: 检查缓存边界并固定构建输入
+    outputs:
+      revision: ${{ steps.source.outputs.revision }}
+      lock_hash: ${{ steps.lock.outputs.lock_hash }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -45,12 +49,48 @@ jobs:
       - name: 检查缓存读取路由与探针请求上限
         run: node --test nix-cache/tests/*.test.mjs
 
+      - name: 检出私有配置以确定本轮输入
+        uses: actions/checkout@v7
+        with:
+          repository: ZihanType/nix-configs
+          token: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
+          ref: ${{ github.event.client_payload.commit_sha || 'main' }}
+          persist-credentials: false
+          path: nix-configs
+      - name: 固定私有仓库提交
+        id: source
+        run: echo "revision=$(git -C nix-configs rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            access-tokens = github.com=${{ github.token }}
+      - name: 仅在预热时更新一次锁文件
+        if: env.NIXCACHE_PREWARM == 'true'
+        working-directory: nix-configs
+        run: nix flake update --flake "path:."
+      - name: 固定锁文件摘要并加密预热输入
+        id: lock
+        working-directory: nix-configs
+        env:
+          NIXCACHE_REVISION: ${{ steps.source.outputs.revision }}
+          NIXCACHE_LOCK_KEY: ${{ secrets.NIXCACHE_LOCK_KEY }}
+        run: node ../nix-cache/lock-file.mjs save
+      - name: 传递加密的预热锁文件
+        if: env.NIXCACHE_PREWARM == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-prewarm-lock
+          path: ${{ runner.temp }}/flake.lock.enc
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
   build-cache:
     needs: validate-runtime
     name: Build ${{ matrix.target.name }}
     runs-on: ${{ matrix.target.runner }}
     permissions:
-      actions: write
+      actions: read
       contents: read
       packages: write
     strategy:
@@ -81,6 +121,8 @@ jobs:
               devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
     env:
       NIXCACHE_SYSTEM: ${{ matrix.target.system }}
+      NIXCACHE_REVISION: ${{ needs.validate-runtime.outputs.revision }}
+      NIXCACHE_LOCK_HASH: ${{ needs.validate-runtime.outputs.lock_hash }}
 
     steps:
       - name: 获取当前发布逻辑
@@ -92,12 +134,29 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
-      - name: Checkout repository
+      - name: 检出本轮固定的私有提交
         uses: actions/checkout@v7
         with:
           repository: ZihanType/nix-configs
           token: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
-          ref: ${{ github.event.client_payload.commit_sha || 'main' }}
+          ref: ${{ needs.validate-runtime.outputs.revision }}
+          persist-credentials: false
+      - name: 取回本轮预热输入
+        if: env.NIXCACHE_PREWARM == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name nixcache-prewarm-lock --dir "$RUNNER_TEMP" || {
+            echo '::error::无法取回预热锁文件，请重新运行完整工作流。'
+            exit 1
+          }
+      - name: 验证私有提交及锁文件
+        env:
+          NIXCACHE_LOCK_KEY: ${{ secrets.NIXCACHE_LOCK_KEY }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$NIXCACHE_REVISION"
+          node "$RUNNER_TEMP/public-ci/nix-cache/lock-file.mjs" restore
 
       - name: Install Nix
         uses: cachix/install-nix-action@v32
@@ -130,10 +189,6 @@ jobs:
             printf 'connect-timeout = 120\n'
             printf 'NIXCACHE_CI_CONFIG\n'
           } >> "$GITHUB_ENV"
-
-      - name: Temporarily update flake.lock for prewarm builds
-        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prewarm) }}
-        run: nix flake update --flake "path:."
 
       - name: Build ${{ matrix.target.name }}
         run: nix build --json "path:.#${{ matrix.target.flake_namespace }}.${{ matrix.target.name }}${{ matrix.target.flake_suffix }}" > "$RUNNER_TEMP/build-$NIXCACHE_SYSTEM.json"
