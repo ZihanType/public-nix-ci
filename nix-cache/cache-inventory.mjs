@@ -48,7 +48,7 @@ function safeError(error, secrets = [], seen = new Set()) {
   return result;
 }
 // 与现有代理一样最多八路请求；统计预算限制错误部署时的扫描成本。
-const parallel = async (items, operation) => {
+export const parallel = async (items, operation) => {
   let next = 0;
   await Promise.all(Array.from({length: Math.min(8, items.length)}, async () => {
     while (next < items.length) await operation(items[next++]);

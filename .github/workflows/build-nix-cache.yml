@@ -300,6 +300,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
       NIXCACHE_TARGETS: ${{ needs.validate-runtime.outputs.targets }}
+      NIXCACHE_REVISION: ${{ needs.validate-runtime.outputs.revision }}
+      NIXCACHE_LOCK_HASH: ${{ needs.validate-runtime.outputs.lock_hash }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -314,7 +316,7 @@ jobs:
       - name: 安装固定版本的 OCI 缓存工具
         uses: ZihanType/nixcache-oci/install@v2.0.0
 
-      - name: 收集本轮各平台的回执与闭包
+      - name: 收集本轮各平台的回执与闭包并检查冲突
         run: |
           jq -er '.[] | .system' <<< "$NIXCACHE_TARGETS" > "$RUNNER_TEMP/systems.txt"
           while read -r system <&3; do
@@ -325,10 +327,8 @@ jobs:
                 exit 1
               }
             done
-            jq -e --arg system "$system" --arg key "$NIXCACHE_PUBLIC_KEY" \
-              '.system == $system and .public_key == $key and (.new_entries | length) > 0' \
-              "$RUNNER_TEMP/receipts/receipt-$system.json"
           done 3< "$RUNNER_TEMP/systems.txt"
+          node nix-cache/check-promotion.mjs
 
       - name: 准备发布计量与索引元数据目录
         run: |

@@ -21,6 +21,7 @@ test('构建、GC、统计整体共用固定排队锁，同次构建按发现的
   assert.equal(build.match(/nix flake update --flake/g)?.length, 1);
   assert.ok(build.indexOf('nix flake update --flake') < build.indexOf('build-systems.mjs plan'));
   assert.match(build, /ref: .*needs.validate-runtime.outputs.revision/);
+  assert.ok(build.indexOf('check-promotion.mjs') > 0 && build.indexOf('check-promotion.mjs') < build.indexOf('nixcache-builder promote'));
   assert.doesNotMatch(build, /nixcache-oci\/gc@|node nix-cache\/cache-size\.mjs/);
   assert.match(build, /node nix-cache\/upload-report\.mjs/);
   assert.match(gc, /cron: '17 19 \* \* \*'/);

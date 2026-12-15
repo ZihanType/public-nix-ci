@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const alphabet = '0123456789abcdfghijklmnpqrsvwxyz';
-function hashBytes(value) {
+export function hashBytes(value) {
   if (value.startsWith('sha256-')) return Buffer.from(value.slice(7), 'base64');
   assert.ok(value.startsWith('sha256:'), '只接受 SHA-256 NAR 散列');
   const text = value.slice(7);
@@ -28,7 +28,7 @@ function nix32(bytes) {
   }
   return text;
 }
-const references = values => values.map(value => value.startsWith('/nix/store/') ? value : '/nix/store/' + value).sort();
+export const references = values => values.map(value => value.startsWith('/nix/store/') ? value : '/nix/store/' + value).sort();
 
 export function validateReceipt(closure, receipt, publicKey) {
   assert.equal(receipt.system, closure.system);
