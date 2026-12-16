@@ -165,7 +165,7 @@ jobs:
 
       - name: 启动 Runner 内的 GHCR 读取代理
         id: ghcr-proxy
-        uses: ZihanType/nixcache-oci/proxy@v3.3.0
+        uses: ZihanType/nixcache-oci/proxy@v3.3.1
         with:
           operation: start
           repo: ${{ env.NIXCACHE_REPO }}
@@ -204,7 +204,7 @@ jobs:
           printf 'NIXCACHE_PROBE_PATH=%s\n' "$(readlink ./result-nixcache-probe)" >> "$GITHUB_ENV"
 
       - name: 上传运行时及构建依赖并生成回执
-        uses: ZihanType/nixcache-oci/capture@v3.3.0
+        uses: ZihanType/nixcache-oci/capture@v3.3.1
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           system: ${{ env.NIXCACHE_SYSTEM }}
@@ -220,7 +220,7 @@ jobs:
 
       - name: 停止 Runner 内的 GHCR 读取代理
         if: always() && steps.ghcr-proxy.outcome == 'success'
-        uses: ZihanType/nixcache-oci/proxy@v3.3.0
+        uses: ZihanType/nixcache-oci/proxy@v3.3.1
         with:
           operation: stop
           system: ${{ env.NIXCACHE_SYSTEM }}
@@ -247,7 +247,7 @@ jobs:
         uses: cachix/install-nix-action@v32
 
       - name: 统一发布生产索引
-        uses: ZihanType/nixcache-oci/promote@v3.3.0
+        uses: ZihanType/nixcache-oci/promote@v3.3.1
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
@@ -257,7 +257,7 @@ jobs:
           metrics: 'true'
 
       - name: 验证每个平台探针的远端下载及签名
-        uses: ZihanType/nixcache-oci/verify@v3.3.0
+        uses: ZihanType/nixcache-oci/verify@v3.3.1
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
@@ -269,7 +269,7 @@ jobs:
 
       - name: 完整验证各平台的全部运行时闭包
         if: vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures)
-        uses: ZihanType/nixcache-oci/verify@v3.3.0
+        uses: ZihanType/nixcache-oci/verify@v3.3.1
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
@@ -287,7 +287,7 @@ jobs:
       actions: read
     steps:
       - name: 在 Summary 汇总各次尝试的实际上传量
-        uses: ZihanType/nixcache-oci/report@v3.3.0
+        uses: ZihanType/nixcache-oci/report@v3.3.1
         continue-on-error: true
         with:
           kind: metrics

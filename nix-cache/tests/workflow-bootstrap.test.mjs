@@ -21,7 +21,7 @@ test('构建、GC、统计整体共用固定排队锁，同次构建按发现的
   assert.match(build, /ref: .*needs.validate-runtime.outputs.revision/);
   for (const workflow of [build,gc,report,read('deploy-nix-cache-worker.yml')]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v3.3.0'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v3.3.1'));
   }
   assert.ok(build.includes('nixcache-oci/capture@') && build.includes('nixcache-oci/promote@'));
   assert.equal(build.match(/public-key: .*env.NIXCACHE_PUBLIC_KEY/g)?.length,4);

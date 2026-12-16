@@ -39,7 +39,7 @@ jobs:
         run: node --test nix-cache/tests/*.test.mjs
       - name: 获取并校验发行版 Worker 核心
         id: worker-core
-        uses: ZihanType/nixcache-oci/worker@v3.3.0
+        uses: ZihanType/nixcache-oci/worker@v3.3.1
         with:
           path: worker-package
       - name: 复用已验证的 Worker 最终产物
@@ -68,7 +68,7 @@ jobs:
           worker_pid=$!
           trap 'kill "$worker_pid" 2>/dev/null || true; rm -f worker-package/.dev.vars' EXIT
           node nix-cache/smoke-worker.mjs || { cat "$RUNNER_TEMP/worker-runtime.log"; exit 1; }
-      - uses: ZihanType/nixcache-oci/install@v3.3.0
+      - uses: ZihanType/nixcache-oci/install@v3.3.1
         if: steps.worker-package-cache.outputs.cache-hit != 'true'
       - name: 验证真实元数据请求绕过 KV
         if: steps.worker-package-cache.outputs.cache-hit != 'true'
@@ -196,7 +196,7 @@ jobs:
           visibility=$(gh api users/ZihanType/packages/container/public-nix-ci-private%2Fnix-cache --jq .visibility)
           test "$visibility" = private
       - uses: cachix/install-nix-action@v32
-      - uses: ZihanType/nixcache-oci/install@v3.3.0
+      - uses: ZihanType/nixcache-oci/install@v3.3.1
       - name: 验证认证边界并下载真实缓存
         env:
           NIXCACHE_GHCR_READ_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}

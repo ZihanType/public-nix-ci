@@ -54,7 +54,7 @@ Cloudflare 令牌限定到部署账户，权限为 Workers Scripts Edit、Accoun
 
 当前 `NIXCACHE_KV_READ=false`、`NIXCACHE_KV_WRITE=false`，读取不依赖 KV 可用性，缺少绑定也能回源。元数据从 GHCR 获取并在内存缓存；保留既有命名空间不会产生 KV 读写。
 
-[v3 Rust/Wasm 核心](https://github.com/ZihanType/nixcache-oci/blob/v3.3.0/docs/adr/0005-forward-native-nar-streams.md) 根据平台索引定位 NAR，处理注册表认证、临时错误重试、范围请求和直链。这里的 JavaScript 包装层负责客户端认证、服务路由、官方回退和网关响应约束。
+[v3 Rust/Wasm 核心](https://github.com/ZihanType/nixcache-oci/blob/v3.3.1/docs/adr/0005-forward-native-nar-streams.md) 根据平台索引定位 NAR，处理注册表认证、临时错误重试、范围请求和直链。这里的 JavaScript 包装层负责客户端认证、服务路由、官方回退和网关响应约束。
 
 - `proxy` 模式直接转发 Cloudflare 原生正文流，正文无需逐块进入 Wasm 或整份载入内存。跨域跳转移除 Authorization，保留 Range 和 If-Range，并核对 206 的范围和长度。Runner 本地的 Rust 代理另外校验完整归档的 SHA-256。
 - `redirect` 模式只跟随 GHCR 同源跳转。遇到 GHCR 返回的 HTTPS 临时 CDN 地址即取消注册表响应正文，返回无正文的 307，不再请求 CDN。下载目标仅接受 `pkg-containers.githubusercontent.com`，要求带查询串且不含用户信息、非默认端口或片段。不合规跳转或 GHCR 直接返回正文均产生错误，不静默恢复长连接代理。总入口显式使用 `redirect: manual`，仅为 NAR 接受合法的 307，元数据不能跳到外部。
