@@ -9,9 +9,9 @@
   {
     "name": "Immersive Translate: AI Web, PDF & Video Translator",
     "id": "bpoadfkcbjbfhfodiogcnhhhpibjhbnh",
-    "version": "1.36.4",
-    "url": "https://github.com/ZihanType/public-nix-ci/releases/download/extension-bpoadfkcbjbfhfodiogcnhhhpibjhbnh-v1.36.4/bpoadfkcbjbfhfodiogcnhhhpibjhbnh-1.36.4.crx",
-    "sha256": "sha256-ehtyngdob6JVBhUwON2L0y0Z/usMx1e9t56Sgn4Y/Ck="
+    "version": "1.36.5",
+    "url": "https://github.com/ZihanType/public-nix-ci/releases/download/extension-bpoadfkcbjbfhfodiogcnhhhpibjhbnh-v1.36.5/bpoadfkcbjbfhfodiogcnhhhpibjhbnh-1.36.5.crx",
+    "sha256": "sha256-oNrp0Hw9OewjIzGaWOhzztfq6Gj8HXEEkWTzVSrx1Vk="
   },
   {
     "name": "uBlock Origin",
