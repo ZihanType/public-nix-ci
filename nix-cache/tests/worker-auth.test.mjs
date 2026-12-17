@@ -57,3 +57,23 @@ test('HEAD 兼容 GET 路由，客户端不能调用刷新写操作', async () =
   assert.equal(post.status, 405);
   assert.equal(calls.length, 1);
 });
+
+test('HEAD 不读取上游 NAR 正文并主动释放原生流', async () => {
+  let cancelled = false;
+  class Upstream {
+    env = { NIXCACHE_CLIENT_AUTH: credential, GITHUB_TOKEN: 'registry-secret' };
+    async fetch() {
+      return new Response(new ReadableStream({ cancel() { cancelled = true; } }), {
+        headers: { 'content-length': '1000' },
+      });
+    }
+  }
+  const worker = new (authenticatedWorker(Upstream))();
+  const response = await worker.fetch(new Request('https://cache.example/nar/test.nar.xz', {
+    method: 'HEAD', headers: { Authorization: credential },
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-length'), '1000');
+  assert.equal(response.body, null);
+  assert.equal(cancelled, true);
+});

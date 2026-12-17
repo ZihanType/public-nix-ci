@@ -41,6 +41,7 @@ export function authenticatedWorker(Upstream) {
         const headers = new Headers(response.headers);
         headers.set('Cache-Control', 'private, no-store');
         headers.set('Vary', 'Authorization');
+        if (request.method === 'HEAD') await response.body?.cancel();
         return new Response(request.method === 'HEAD' ? null : response.body, {
           status: response.status, statusText: response.statusText, headers,
         });

@@ -18,6 +18,8 @@ if (lastError) throw lastError;
 for (const path of ['/nix-cache-info', '/missing.narinfo', '/nar/missing.nar.xz', '/_status']) {
   const response = await fetch(origin + path);
   assert.equal(response.status, 401);
+  const wrong = await fetch(origin + path, { headers: { Authorization: 'Basic ' + btoa('nixcache:wrong') } });
+  assert.equal(wrong.status, 401, '错误口令不应进入真实 Wasm 读取路由');
 }
 for (const method of ['GET', 'HEAD']) {
   const response = await fetch(origin + '/nix-cache-info', { method, headers: { Authorization: credential } });
