@@ -32,7 +32,7 @@ gh workflow run deploy-nix-cache-worker.yml --repo ZihanType/public-nix-ci --ref
 
 ## 部署配置
 
-入口为 [deploy-nix-cache-worker.yml](../.github/workflows/deploy-nix-cache-worker.yml)。默认 `deploy=false`，执行消费者测试、下载校验、打包预演和本地 Wasm 认证测试。只有显式选择部署才使用 Cloudflare 账户和生产秘密、更新入口并验收。
+入口为 [deploy-nix-cache-worker.yml](../.github/workflows/deploy-nix-cache-worker.yml)。默认 `deploy=false`，执行消费者测试、下载校验、打包预演和本地 Wasm 认证测试。只有显式选择部署才使用 Cloudflare 账户和生产秘密。部署前核对配置中的目标，用 Worker 的长期只读令牌确认包仍为私有，并从全局索引验证两个平台的签名探针。任一检查失败时保留原入口。部署后仍需通过统一入口实际下载并验签。
 
 | GitHub Actions 配置 | 类型 | 用途 |
 | --- | --- | --- |

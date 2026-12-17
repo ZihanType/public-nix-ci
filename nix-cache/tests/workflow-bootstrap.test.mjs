@@ -5,6 +5,20 @@ import { createServer } from 'node:http';
 
 const read = name => readFileSync(new URL('../../.github/workflows/' + name, import.meta.url), 'utf8');
 
+test('切换 Worker 前须用线上只读令牌确认私有包和两端签名探针，切换后仍需真实下载', () => {
+  const workflow = read('deploy-nix-cache-worker.yml');
+  const [deploy, verify] = workflow.split('  deploy-worker:')[1].split('  verify-reader:');
+  const [before, publish] = deploy.split('uses: cloudflare/wrangler-action@');
+  assert.ok(publish && verify);
+  assert.match(before, /uses: ZihanType\/nixcache-oci\/actions\/install@/);
+  assert.match(before, /GH_TOKEN: \$\{\{ secrets\.NIXCACHE_GHCR_READ_TOKEN \}\}/);
+  assert.match(before, /\.vars\.NIXCACHE_REPO == \$repo/);
+  assert.match(before, /gh api .*\.visibility[\s\S]+test "\$visibility" = private/);
+  assert.match(before, /for system in aarch64-darwin x86_64-linux; do[\s\S]+nixcache probe --system "\$system"[\s\S]+--max-bytes 65536/);
+  assert.doesNotMatch(before, /continue-on-error|\|\| true/);
+  assert.match(verify, /needs: deploy-worker[\s\S]+nix copy[\s\S]+nix store verify/);
+});
+
 test('构建、GC、统计整体共用固定排队锁，同次构建按发现的平台并行', () => {
   const build = read('build-nix-cache.yml'), gc = read('gc-nix-cache.yml'), report = read('report-nix-cache.yml');
   assert.doesNotMatch(gc, /install-nix-action|nix-installer-action/);

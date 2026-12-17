@@ -105,6 +105,23 @@ jobs:
         with:
           name: nixcache-worker-package
           path: worker-package
+      - uses: ZihanType/nixcache-oci/actions/install@v4.0.0
+      - name: 部署前使用 Worker 的只读凭据验证目标和两端探针
+        env:
+          GH_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
+        run: |
+          test -n "$GH_TOKEN"
+          config=worker-package/wrangler.json
+          jq -e --arg repo "$NIXCACHE_REPO" '.vars.NIXCACHE_REPO == $repo' "$config"
+          REGISTRY_USERNAME=$(jq -er '.vars.REGISTRY_USERNAME' "$config")
+          export REGISTRY_USERNAME
+          visibility=$(gh api "users/$REGISTRY_USERNAME/packages/container/${NIXCACHE_REPO#*/}%2Fnix-cache" --jq .visibility)
+          test "$visibility" = private
+          # 从全局索引挑选两端各一个不超过 64 KiB 的签名探针，不请求线上入口。
+          for system in aarch64-darwin x86_64-linux; do
+            nixcache probe --system "$system" --suffix=-nixcache-probe \
+              --max-bytes 65536 --output "$RUNNER_TEMP/$system.json"
+          done
       - name: 部署 Worker 并绑定服务端秘密
         uses: cloudflare/wrangler-action@v4
         with:
