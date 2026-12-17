@@ -1,6 +1,6 @@
 # 私有缓存读取网关
 
-客户端沿用 `https://nixcache.zihantype-nixcache.workers.dev`。下一主版本由单个 Worker 校验客户端身份，再读取 GHCR 的全局索引。当前仅在本地适配，下面的部署操作留到正式切换时执行。
+客户端沿用 `https://nixcache.zihantype-nixcache.workers.dev`。从 v4.0.0 起，由单个 Worker 校验客户端身份，再读取 GHCR 的全局索引。切换前先完成[全平台构建和闭包验收](./README.md#升级与故障恢复)。
 
 ## NAR 下载模式
 

@@ -1,6 +1,6 @@
 # 继续按平台构建，读取时共用一个生产索引
 
-这是下一个工具主版本的接入设计，当前部署仍按 [ADR-0008](0008-consume-cache-operations-and-actions.md) 运行。
+从 v4.0.0 起保留 [ADR-0008](0008-consume-cache-operations-and-actions.md) 的工具职责划分，改用单一读取网关和全局生产索引。各平台共用内容和保留期限，构建仍然按平台并行。
 
 ## 首次构建
 

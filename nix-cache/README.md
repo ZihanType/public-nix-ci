@@ -1,6 +1,6 @@
 # 私有 Nix 二进制缓存
 
-为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。本文描述本地适配的下一主版本。`v4.0.0` 是目标标签，尚未上线。切换步骤见[升级与故障恢复](#升级与故障恢复)。
+为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。工作流固定使用 [nixcache-oci v4.0.0](https://github.com/ZihanType/nixcache-oci/releases/tag/v4.0.0)，所有平台共用一个生产索引。切换步骤见[升级与故障恢复](#升级与故障恢复)。
 
 ## 长期需求与验收条件
 
@@ -169,11 +169,14 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 3. 使用同一版工作流运行一次完整构建并开启 `verify_closures`。准备阶段最多先写一个不含私有内容的标记。遇到权限不明、包非私有、旧格式或损坏时应先检查包和权限。不要通过重置索引跳过检查。
 4. 两个平台均发布和验收成功后，按 [Worker 手册](./WORKER.md) 部署统一入口，分别确认两端探针，再恢复日常调度。确认新入口可用后才考虑清理旧的 Cloudflare 服务与资源。
 
-初始化中断可重试。若发布前输入已变化或旧回执涉及的内容已被回收，整轮重建。保留期内的共享 NAR 在最后一个引用退出索引后才会进入物理删除批次。
+首次建包时，公共仓库的工作流可能创建继承公开访问权限的空包。若准备阶段提示 `cannot confirm expected GHCR package visibility`，先确认目标只有 `nixcache-empty-v9` 标记。由包管理员在 Package settings 检查可见性和 Actions 访问权限，确认包为 Private、匿名访问被拒绝且本仓库有管理权限后，再重试失败任务。若发现意外内容，停止切换并排查。不要关闭 `NIXCACHE_REQUIRE_PRIVATE`。
+
+若发布前输入已变化或旧回执涉及的内容已被回收，整轮重建。保留期内的共享 NAR 在最后一个引用退出索引后才会进入物理删除批次。
 
 ## 历史验收记录
 
-
+- [v4.0.0 首次重建](https://github.com/ZihanType/public-nix-ci/actions/runs/50074374166)：旧包清空后沿用原名。首次准备在检测到公开空包时停止，改为私有并确认匿名请求被拒绝后重试。两个平台均成功构建、统一发布并通过探针和完整闭包验收。
+- [v4.0.0 读取网关切换](https://github.com/ZihanType/public-nix-ci/actions/runs/50089450842)：部署前确认长期只读令牌能读取两个平台的签名探针。沿用原地址和直链模式。macOS 探针一次通过，Linux 首次下载读取 narinfo 时返回 502，单独重试验收成功。该次 502 的原因尚未确定。
 - [fork v1.1.0 完整 CI](https://github.com/ZihanType/nixcache-oci/actions/runs/47081830344)：269 项 Rust 测试、Clippy、三个平台工具构建、Nix/VM/Wasm/Loom 及真实 GHCR 生命周期回归；7 个发行资产与清单散列一致。
 - [消费端 3 天验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47084328383)：46 项 Node 回归通过；三个过期条目退出索引，两个无引用 NAR 版本分两轮删除；不同平台、不同路径共享的 NAR 仍可读取并验签，纯续期不重写内容分片。
 - [Worker 打包验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47084337453)：使用 v1.1.0 核心验证本地包装层，保持 `deploy=false`，没有部署线上 Worker。
