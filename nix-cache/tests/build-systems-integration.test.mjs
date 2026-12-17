@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+
 // 使用无外部输入的 flake，确认发现阶段无需跨平台求值，同平台构建不遗漏第二个根。
 test('从真实 flake 发现平台，一次构建跨管理器同名的两个配置并检查构建输出', { skip: spawnSync('nix', ['--version']).status !== 0 }, () => {
   const directory = mkdtempSync(join(tmpdir(), 'nixcache-systems-'));
@@ -18,6 +19,16 @@ test('从真实 flake 发现平台，一次构建跨管理器同名的两个配�
     };
     const run = (command, args) => execFileSync(command, args, { cwd, env, encoding: 'utf8' });
     const script = (name, ...args) => run(process.execPath, [fileURLToPath(new URL('../' + name + '.mjs', import.meta.url)), ...args]);
+    // 只为此次集成测试打开构建日志，分别统计 nix build 调用和共享 derivation 实际执行次数。
+    env.REAL_NIX = run('sh', ['-c', 'command -v nix']).trim();
+    writeFileSync(join(directory, 'nix'), `#!/bin/sh
+if [ "$1" = build ]; then
+  echo nixcache-build-invoked >&2
+  exec "$REAL_NIX" "$@" --print-build-logs
+fi
+exec "$REAL_NIX" "$@"
+`, { mode: 0o755 });
+    env.PATH = directory + ':' + env.PATH;
     const system = env.NIXCACHE_SYSTEM = run('nix', ['eval', '--raw', '--impure', '--expr', 'builtins.currentSystem']);
     writeFileSync(join(cwd, 'flake.nix'), `{
       outputs = {self}: let
@@ -26,7 +37,7 @@ test('从真实 flake 发现平台，一次构建跨管理器同名的两个配�
           nonce = "${directory.split('/').pop()}";
           system = "${system}";
           builder = "/bin/sh";
-          args = [ "-c" "printf %s $nonce > $out" ];
+          args = [ "-c" "echo nixcache-built-$nonce >&2 && printf %s $nonce > $out" ];
         };
         item = name: builtins.derivation {
           inherit name shared;
@@ -48,7 +59,13 @@ test('从真实 flake 发现平台，一次构建跨管理器同名的两个配�
     const output = readFileSync(env.GITHUB_OUTPUT, 'utf8');
     assert.doesNotMatch(output, /same\.host|elsewhere|nixos|system-manager|home-manager/);
     assert.equal(JSON.parse(output.slice('targets='.length)).length, 2);
-    script('build-systems', 'build');
+    const build = spawnSync(process.execPath, [
+      fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build',
+    ], { cwd, env, encoding: 'utf8' });
+    assert.equal(build.status, 0, build.stderr);
+    assert.equal(build.stderr.split('nixcache-build-invoked').length - 1, 1, build.stderr);
+    const marker = 'nixcache-built-' + directory.split('/').pop();
+    assert.equal(build.stderr.split(marker).length - 1, 1, build.stderr);
     const roots = JSON.parse(readFileSync(env.NIXCACHE_BUILD_FILE)).map(item => item.outputs.out);
     assert.equal(roots.length, 2);
     assert.equal(new Set(roots).size, 2);

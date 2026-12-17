@@ -30,6 +30,13 @@ test('构建、GC、统计整体共用固定排队锁，同次构建按发现的
   assert.match(build, /prepare-cache:[\s\S]+capture --prepare-private[\s\S]+build-cache:\s+needs: \[validate-runtime, prepare-cache\]/);
   assert.doesNotMatch(build, /unsigned:|nixcache-oci\/gc@|kind: inventory/);
   assert.match(build, /kind: metrics/);
+  const validate = build.split('  prepare-cache:')[0];
+  assert.match(validate, /uses: cachix\/install-nix-action@[\s\S]+node --test nix-cache\/tests/);
+  const prepare = build.split('  prepare-cache:')[1].split('  build-cache:')[0];
+  const name = build.match(/^          prepare-step: (.+)$/m)?.[1];
+  assert.ok(name && prepare.includes('      - name: ' + name + '\n'));
+  assert.match(prepare, /NIXCACHE_UPLOAD_JOURNAL: .*\/prepare\.jsonl/);
+  assert.match(prepare, /if: always\(\)[\s\S]+name: nixcache-upload-prepare-attempt-.*github\.run_attempt[\s\S]+path: .*\/prepare\.jsonl/);
   assert.match(gc, /retention-days: '3'/);
   assert.match(gc, /cron: '17 19 \* \* \*'/);
   assert.match(gc, /max-deletions: '1000'/);
