@@ -12,7 +12,7 @@ for(const existing of [true,false]) test(existing?'复用子域名生成无 KV �
   const output=join(directory,'deployment-package');
   const cached=join(directory,'worker-package');
   mkdirSync(cached);
-  writeFileSync(join(cached,'wrangler-aarch64-darwin.json'),'offline-cache');
+  writeFileSync(join(cached,'wrangler.json'),'offline-cache');
   const script=fileURLToPath(new URL('../prepare-workers.mjs',import.meta.url));
   const mock=`
     import assert from 'node:assert/strict';
@@ -37,19 +37,12 @@ for(const existing of [true,false]) test(existing?'复用子域名生成无 KV �
     }});
     assert.equal(result.status,0,result.stderr);
     assert.deepEqual(JSON.parse(readFileSync(join(directory,'calls.json'))),existing?['GET']:['GET','PUT']);
-    for(const system of ['aarch64-darwin','x86_64-linux']) {
-      const config=JSON.parse(readFileSync(join(output,'wrangler-'+system+'.json')));
-      assert.equal(config.workers_dev,false);
-      assert.equal(config.vars.NIXCACHE_SYSTEM,system);
-      assert.equal(config.vars.NIXCACHE_KV_READ,'false');
-      assert.equal(config.vars.NIXCACHE_KV_WRITE,'false');
-      assert.equal(config.vars.NIXCACHE_NAR_DELIVERY,'proxy');
-      assert.equal('kv_namespaces' in config,false);
-    }
-    const gateway=JSON.parse(readFileSync(join(output,'wrangler-gateway.json')));
-    assert.equal(gateway.workers_dev,true);
-    assert.deepEqual(gateway.services.map(binding=>binding.service),['nixcache-darwin','nixcache-linux']);
-    assert.equal(readFileSync(join(cached,'wrangler-aarch64-darwin.json'),'utf8'),'offline-cache');
+    const config=JSON.parse(readFileSync(join(output,'wrangler.json')));
+    assert.equal(config.name,'nixcache');
+    assert.equal(config.workers_dev,true);
+    assert.equal(config.vars.NIXCACHE_NAR_DELIVERY,'proxy');
+    assert.doesNotMatch(JSON.stringify(config), /NIXCACHE_(SYSTEM|KV|REGISTRY)|kv_namespaces|services/);
+    assert.equal(readFileSync(join(cached,'wrangler.json'),'utf8'),'offline-cache');
   } finally {rmSync(directory,{recursive:true,force:true});}
 });
 
@@ -66,10 +59,8 @@ for (const mode of [undefined, 'proxy', 'redirect', 'invalid']) test(`离线配�
       assert.match(result.stderr, /必须为 proxy 或 redirect/);
     } else {
       assert.equal(result.status, 0, result.stderr);
-      for (const system of ['aarch64-darwin', 'x86_64-linux']) {
-        const config = JSON.parse(readFileSync(join(directory, `wrangler-${system}.json`)));
-        assert.equal(config.vars.NIXCACHE_NAR_DELIVERY, mode ?? 'proxy');
-      }
+      const config = JSON.parse(readFileSync(join(directory, 'wrangler.json')));
+      assert.equal(config.vars.NIXCACHE_NAR_DELIVERY, mode ?? 'proxy');
     }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

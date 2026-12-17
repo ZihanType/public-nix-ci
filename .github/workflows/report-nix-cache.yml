@@ -26,7 +26,7 @@ jobs:
       packages: read
     steps:
       - name: 在 Summary 展示 GHCR 可核算占用
-        uses: ZihanType/nixcache-oci/report@v3.3.1
+        uses: ZihanType/nixcache-oci/actions/report@v4.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           kind: inventory

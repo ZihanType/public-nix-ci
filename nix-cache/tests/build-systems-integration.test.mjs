@@ -21,11 +21,18 @@ test('从真实 flake 发现平台，一次构建跨管理器同名的两个配�
     const system = env.NIXCACHE_SYSTEM = run('nix', ['eval', '--raw', '--impure', '--expr', 'builtins.currentSystem']);
     writeFileSync(join(cwd, 'flake.nix'), `{
       outputs = {self}: let
-        item = name: builtins.derivation {
-          inherit name;
+        shared = builtins.derivation {
+          name = "shared-nixcache-dep";
+          nonce = "${directory.split('/').pop()}";
           system = "${system}";
           builder = "/bin/sh";
-          args = [ "-c" "printf %s $name > $out" ];
+          args = [ "-c" "printf %s $nonce > $out" ];
+        };
+        item = name: builtins.derivation {
+          inherit name shared;
+          system = "${system}";
+          builder = "/bin/sh";
+          args = [ "-c" "printf %s $shared > $out" ];
         };
       in { ci.builds = {
         ${system} = {
@@ -43,6 +50,12 @@ test('从真实 flake 发现平台，一次构建跨管理器同名的两个配�
     assert.equal(JSON.parse(output.slice('targets='.length)).length, 2);
     script('build-systems', 'build');
     const roots = JSON.parse(readFileSync(env.NIXCACHE_BUILD_FILE)).map(item => item.outputs.out);
-    assert.deepEqual(roots.map(path => readFileSync(path, 'utf8')).sort(), ['cache-one', 'cache-two']);
+    assert.equal(roots.length, 2);
+    assert.equal(new Set(roots).size, 2);
+    const [one, two] = roots.map(path => readFileSync(path, 'utf8'));
+    assert.equal(one, two);
+    assert.match(one, /-shared-nixcache-dep$/);
+    assert.equal(readFileSync(one, 'utf8'), directory.split('/').pop());
+    for (const root of roots) assert.equal(run('nix-store', ['--query', '--references', root]).trim(), one);
   } finally { rmSync(directory, { recursive:true, force:true }); }
 });

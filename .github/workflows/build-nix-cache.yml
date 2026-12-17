@@ -28,6 +28,7 @@ concurrency:
 
 env:
   NIXCACHE_PREWARM: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prewarm) }}
+  NIXCACHE_REQUIRE_PRIVATE: 'true'
   NIXCACHE_REPO: zihantype/public-nix-ci-private
   # 第一步生成的专用公钥；对应私钥只保存在 NIX_SIGNING_KEY Secret 中。
   NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
@@ -90,8 +91,21 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  build-cache:
+  prepare-cache:
     needs: validate-runtime
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: ZihanType/nixcache-oci/actions/install@v4.0.0
+      - name: 检查私有缓存并在首次构建时建立空索引
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: nixcache capture --prepare-private --repo "$NIXCACHE_REPO"
+
+  build-cache:
+    needs: [validate-runtime, prepare-cache]
     name: Build ${{ matrix.target.system }}
     runs-on: ${{ matrix.target.runner }}
     permissions:
@@ -165,11 +179,10 @@ jobs:
 
       - name: 启动 Runner 内的 GHCR 读取代理
         id: ghcr-proxy
-        uses: ZihanType/nixcache-oci/proxy@v3.3.1
+        uses: ZihanType/nixcache-oci/actions/proxy@v4.0.0
         with:
           operation: start
           repo: ${{ env.NIXCACHE_REPO }}
-          system: ${{ env.NIXCACHE_SYSTEM }}
           upstream: https://cache.nixos.org
 
       - name: 构建本平台全部配置
@@ -204,7 +217,7 @@ jobs:
           printf 'NIXCACHE_PROBE_PATH=%s\n' "$(readlink ./result-nixcache-probe)" >> "$GITHUB_ENV"
 
       - name: 上传运行时及构建依赖并生成回执
-        uses: ZihanType/nixcache-oci/capture@v3.3.1
+        uses: ZihanType/nixcache-oci/actions/capture@v4.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           system: ${{ env.NIXCACHE_SYSTEM }}
@@ -220,10 +233,9 @@ jobs:
 
       - name: 停止 Runner 内的 GHCR 读取代理
         if: always() && steps.ghcr-proxy.outcome == 'success'
-        uses: ZihanType/nixcache-oci/proxy@v3.3.1
+        uses: ZihanType/nixcache-oci/actions/proxy@v4.0.0
         with:
           operation: stop
-          system: ${{ env.NIXCACHE_SYSTEM }}
 
   publish-index:
     timeout-minutes: 90
@@ -247,17 +259,16 @@ jobs:
         uses: cachix/install-nix-action@v32
 
       - name: 统一发布生产索引
-        uses: ZihanType/nixcache-oci/promote@v3.3.1
+        uses: ZihanType/nixcache-oci/actions/promote@v4.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
           input-id: ${{ env.NIXCACHE_REVISION }}-${{ env.NIXCACHE_LOCK_HASH }}
           systems: ${{ env.SYSTEMS }}
-          track-uploads: 'true'
           metrics: 'true'
 
       - name: 验证每个平台探针的远端下载及签名
-        uses: ZihanType/nixcache-oci/verify@v3.3.1
+        uses: ZihanType/nixcache-oci/actions/verify@v4.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
@@ -269,7 +280,7 @@ jobs:
 
       - name: 完整验证各平台的全部运行时闭包
         if: vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures)
-        uses: ZihanType/nixcache-oci/verify@v3.3.1
+        uses: ZihanType/nixcache-oci/actions/verify@v4.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
@@ -287,7 +298,7 @@ jobs:
       actions: read
     steps:
       - name: 在 Summary 汇总各次尝试的实际上传量
-        uses: ZihanType/nixcache-oci/report@v3.3.1
+        uses: ZihanType/nixcache-oci/actions/report@v4.0.0
         continue-on-error: true
         with:
           kind: metrics

@@ -1,4 +1,4 @@
-// 生成不含凭据的 Worker 配置；KV 已关闭，不再为部署创建命名空间。
+// 生成单个不含凭据的 Worker 配置。
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
@@ -29,31 +29,15 @@ if (!offline) {
   }
 }
 await mkdir(output, { recursive: true });
-for (const [system, name] of [['aarch64-darwin', 'nixcache-darwin'], ['x86_64-linux', 'nixcache-linux']]) {
-  const config = {
-    name, main: 'worker-entry.mjs', compatibility_date: '2026-12-01',
-    workers_dev: false, preview_urls: false,
-    vars: {
-      NIXCACHE_REPO: 'zihantype/public-nix-ci-private', NIXCACHE_REGISTRY: 'ghcr.io',
-      REGISTRY_USERNAME: 'ZihanType', NIXCACHE_BASELINE_TAG: 'cache-index',
-      NIXCACHE_SYSTEM: system, NIXCACHE_INDEX_TTL: '300',
-      // 两个平台统一选择读取方式；默认代理，启用直链后可以显式切回。
-      NIXCACHE_NAR_DELIVERY: delivery,
-      // 禁用 KV 读写，避免读取不再更新的大根索引；直接使用内存与 GHCR。
-      NIXCACHE_KV_READ: 'false', NIXCACHE_KV_WRITE: 'false',
-      // 平台服务不回退；统一入口只在两个平台都缺失时读取官方缓存。
-      NIXCACHE_UPSTREAM_CACHES: '',
-    },
-  };
-  await writeFile(resolve(output, `wrangler-${system}.json`), JSON.stringify(config, null, 2) + '\n');
-}
-const gateway = {
-  name: 'nixcache', main: 'gateway-entry.mjs', compatibility_date: '2026-12-01',
+const config = {
+  name: 'nixcache', main: 'worker-entry.mjs', compatibility_date: '2026-12-01',
   workers_dev: true, preview_urls: false,
-  services: [
-    { binding: 'DARWIN_CACHE', service: 'nixcache-darwin' },
-    { binding: 'LINUX_CACHE', service: 'nixcache-linux' },
-  ],
+  vars: {
+    NIXCACHE_REPO: 'zihantype/public-nix-ci-private',
+    REGISTRY_USERNAME: 'ZihanType',
+    NIXCACHE_NAR_DELIVERY: delivery,
+    // 认证层只在全局索引明确未命中时请求官方缓存。
+    NIXCACHE_UPSTREAM_CACHES: '',
+  },
 };
-await writeFile(resolve(output, 'wrangler-gateway.json'), JSON.stringify(gateway, null, 2) + '\n');
-console.log('已生成两个平台与统一网关的部署配置。');
+await writeFile(resolve(output, 'wrangler.json'), JSON.stringify(config, null, 2) + '\n');

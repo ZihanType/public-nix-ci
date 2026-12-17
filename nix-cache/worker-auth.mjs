@@ -1,3 +1,5 @@
+import { readCache } from './worker-read.mjs';
+
 // 私有 GHCR 必须配合客户端认证，避免读取代理重新公开缓存。
 async function sameCredential(actual, expected) {
   const encode = new TextEncoder();
@@ -15,11 +17,11 @@ function privateResponse(body, status, extra = {}) {
   } });
 }
 
-export function authenticatedWorker(Upstream, { requireRegistryToken = true } = {}) {
+export function authenticatedWorker(Upstream) {
   return class extends Upstream {
     async fetch(request) {
       const expected = this.env.NIXCACHE_CLIENT_AUTH;
-      if (typeof expected !== 'string' || !expected.startsWith('Basic ') || (requireRegistryToken && !this.env.GITHUB_TOKEN)) {
+      if (typeof expected !== 'string' || !expected.startsWith('Basic ') || !this.env.GITHUB_TOKEN) {
         return privateResponse('Cache credentials unavailable\n', 503);
       }
       const supplied = request.headers.get('Authorization') ?? '';
@@ -32,10 +34,10 @@ export function authenticatedWorker(Upstream, { requireRegistryToken = true } = 
         return privateResponse('Read only\n', 405, { Allow: 'GET, HEAD' });
       }
       // 客户端口令只在这一层使用，不传入注册表代理。
-      const sanitized = new Request(request, { method: 'GET' });
+      const sanitized = new Request(request, { method: 'GET', redirect: 'manual' });
       sanitized.headers.delete('Authorization');
       try {
-        const response = await super.fetch(sanitized);
+        const response = await readCache(sanitized, input => super.fetch(input));
         const headers = new Headers(response.headers);
         headers.set('Cache-Control', 'private, no-store');
         headers.set('Vary', 'Authorization');

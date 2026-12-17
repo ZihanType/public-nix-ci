@@ -7,6 +7,7 @@ const read = name => readFileSync(new URL('../../.github/workflows/' + name, imp
 
 test('构建、GC、统计整体共用固定排队锁，同次构建按发现的平台并行', () => {
   const build = read('build-nix-cache.yml'), gc = read('gc-nix-cache.yml'), report = read('report-nix-cache.yml');
+  assert.doesNotMatch(gc, /install-nix-action|nix-installer-action/);
   for (const workflow of [build,gc,report]) {
     const concurrency = workflow.match(/^concurrency:\n((?:  .+\n)+)/m)?.[1];
     assert.match(concurrency ?? '', /^  group: nixcache-operations$/m);
@@ -21,11 +22,12 @@ test('构建、GC、统计整体共用固定排队锁，同次构建按发现的
   assert.match(build, /ref: .*needs.validate-runtime.outputs.revision/);
   for (const workflow of [build,gc,report,read('deploy-nix-cache-worker.yml')]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v3.3.1'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v4.0.0'));
   }
-  assert.ok(build.includes('nixcache-oci/capture@') && build.includes('nixcache-oci/promote@'));
+  assert.ok(build.includes('nixcache-oci/actions/capture@') && build.includes('nixcache-oci/actions/promote@'));
   assert.equal(build.match(/public-key: .*env.NIXCACHE_PUBLIC_KEY/g)?.length,4);
-  assert.ok(build.includes("track-uploads: 'true'"));
+  assert.doesNotMatch(build, /track-uploads:/);
+  assert.match(build, /prepare-cache:[\s\S]+capture --prepare-private[\s\S]+build-cache:\s+needs: \[validate-runtime, prepare-cache\]/);
   assert.doesNotMatch(build, /unsigned:|nixcache-oci\/gc@|kind: inventory/);
   assert.match(build, /kind: metrics/);
   assert.match(gc, /retention-days: '3'/);
@@ -51,7 +53,7 @@ test('只读占用统计为历史对象和最终复核预留请求及时间，�
 test('从本轮构建结果捕获运行时闭包和已实现的构建依赖', () => {
   const workflow = read('build-nix-cache.yml');
   const steps = workflow.split(/^      - /m);
-  const findAction = action => steps.find(step => step.includes('uses: ZihanType/nixcache-oci/' + action + '@'));
+  const findAction = action => steps.find(step => step.includes('uses: ZihanType/nixcache-oci/actions/' + action + '@'));
   const capture = findAction('capture'), promote = findAction('promote'), report = findAction('report');
   assert.ok(capture && promote && report);
   for (const [step, key] of [[capture, 'capture-step'], [promote, 'publish-step']]) {
@@ -93,6 +95,6 @@ test('安装代理工具前，Nix 不能请求尚未启动的回环缓存', asyn
 test('私有任务仅在代理就绪后构建，失败时仍清理代理', () => {
   const build = read('build-nix-cache.yml');
   assert.match(build, /operation: start[\s\S]+build-systems\.mjs" build[\s\S]+if: always\(\) && steps.ghcr-proxy.outcome == 'success'[\s\S]+operation: stop/);
-  assert.ok(build.indexOf('确认上传目标为私有') < build.indexOf('nixcache-oci/capture@'));
+  assert.ok(build.indexOf('确认上传目标为私有') < build.indexOf('nixcache-oci/actions/capture@'));
   assert.ok(build.includes('upstream: https://cache.nixos.org'));
 });
