@@ -44,11 +44,17 @@ gh workflow run deploy-nix-cache-worker.yml --repo ZihanType/public-nix-ci --ref
 
 Cloudflare 令牌限定到部署账户，权限为 Workers Scripts Edit、Account Settings Read。GHCR classic PAT 只需要 `read:packages`。CI 自带的 `GITHUB_TOKEN` 是单次运行凭据，不能用于 Worker 长期读取。
 
-`prepare-workers.mjs` 确认账户的 workers.dev 子域名，生成单份不含秘密的配置。打包任务通过独立的部署目录向后续任务传递产物。无需服务绑定和 KV。原有线上资源不会被本地配置自动删除。
+[cloudflare.config.ts](./cloudflare.config.ts) 配置一个带认证的 Worker，无需服务绑定和 KV。构建时只声明秘密的名称。部署前，工作流检查预构建产物中的仓库名、下载模式和秘密声明，验证私有包和两个平台的探针，再由 [ensure-subdomain.mjs](./ensure-subdomain.mjs) 确认账户的 workers.dev 子域名。
 
-手动工作流的 `nar_delivery` 参数统一设置 `NIXCACHE_NAR_DELIVERY`。离线配置生成也接受同名环境变量，非法值在访问 Cloudflare 或写入配置之前失败。缓存保留默认代理配置，线上部署配置按本次输入重新生成。
+手动工作流的 `nar_delivery` 参数统一设置 `NIXCACHE_NAR_DELIVERY`。`cf build` 将选定的下载模式写入部署产物，非法值会中止构建。上线时 [Cloudflare CLI](https://developers.cloudflare.com/cf/projects/#deploy-a-prebuilt-build) 通过 `cf deploy --prebuilt` 使用已验证的产物。长期只读令牌和客户端口令通过 Runner 临时目录中的私有 JSON 文件传给 `--secrets-file`，部署步骤退出时删除。
 
-`esbuild` 和 `workerd` 的安装脚本在 [wrangler.npmrc](./wrangler.npmrc) 中显式允许，npm 与 npx 共同读取该清单。
+在本目录使用带 npm 的 Node.js 26。`npm ci` 按 [锁文件](./package-lock.json) 安装 `cf`、Vite 和 Cloudflare 插件，仅允许 `workerd` 执行安装脚本。准备好工具发行版的 `build/worker/shim.mjs` 及同包文件后，用以下命令预演直链模式，无需生产凭据。
+
+```fish
+npm ci
+and env NIXCACHE_NAR_DELIVERY=redirect npm run build
+and npm exec -- cf deploy --prebuilt --dry-run --no-provision
+```
 
 ## 资源与流式读取
 
@@ -71,13 +77,13 @@ Rust/Wasm 核心根据全局索引定位 NAR，处理注册表认证、临时错
 
 - Node 测试覆盖客户端认证边界、全局索引读取、官方回退和重定向目标限制。网关只允许合法的私有 NAR 临时直链，不会将入口凭据传给 CDN。
 - 本地可用 Nix 时，客户端回归用本地回环服务主动截断下载，确认 Nix 重新访问认证入口、取得新地址并从已接收字节续传，且跨域不传递入口口令。无 Nix 的环境明确跳过此项；它不代替真实 CDN 网络验收。
-- Wrangler 对统一入口执行打包预演。Runner 在本地加载真实发行版 Wasm，检查未认证、错误凭据和有效凭据的行为。部署后分别下载两个平台的小探针并验签。
+- `cf deploy --prebuilt --dry-run` 和 `cf workers check --prebuilt` 验证部署产物和本地启动。`cf dev` 在回环地址加载真实发行版 Wasm，使用临时测试凭据检查未认证、错误凭据和有效凭据的行为。部署后分别下载两个平台的小探针并验签。
 
 线上验收是 [deploy-nix-cache-worker.yml](../.github/workflows/deploy-nix-cache-worker.yml) 的最后一个任务，仅在 `deploy=true` 且统一入口部署成功后运行。每个平台仅选一个无运行时引用、压缩前后均不超过 64KiB 的专用探针；认证和元数据检查固定六次请求，直链模式增加一次认证 NAR 请求，确认 307 及目标限制，均不跟随或输出签名地址，失败即停；随后只下载该探针并验签，文件传输尝试次数为一次。线上入口不执行完整闭包或压力测试。
 
 首次启用直链前，应在隔离预览中分别验证 Darwin 与 Linux 的真实 NAR，包含完整内容哈希、限速下载和主动断开后的续传。小探针成功不能代替大文件稳定性验证；尚未执行这些检查时，不应宣称线上断流已经修复。
 
-每次先获取发行版核心及其实际内容散列，再按核心散列、入口代码、工具策略和打包工作流摘要精确缓存 `worker-package`。本仓库不编译 Rust。命中后复用最终产物；单元测试和实际部署后的读取验收继续执行。缓存保存前清理真实测试凭据和运行时临时文件。
+每次先获取发行版核心及其实际内容散列，再按核心散列、下载模式、入口代码、配置、npm 依赖清单与锁文件及工作流摘要精确缓存。缓存和跨任务传递的范围仅限 `.cloudflare/output/v1/`，不含本地凭据和运行时状态。命中后复用最终产物，继续执行单元测试、部署预演和启动检查。本仓库不编译 Rust。
 
 ## 凭据轮换
 

@@ -66,7 +66,7 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 | CI 构建和发布后验证 | 回环代理 → 私有 GHCR | 无 |
 | 第三方依赖的官方缓存查询 | Runner 只向 `cache.nixos.org` 发送候选路径哈希并读取签名元数据 | 无 |
 | 完整闭包验收 | 回环代理 → GHCR，官方依赖回源 `cache.nixos.org` | 无 |
-| Worker 打包和认证回归 | Runner 本地 Wrangler | 无 |
+| Worker 打包和认证回归 | Runner 本地的 `cf build` 和 `cf dev` | 无 |
 | 用户客户端 | 认证 Worker → 全局索引 → GHCR 或官方缓存 | 有 |
 | 线上小探针验收 | 统一认证网关 | 有限访问，失败即停 |
 

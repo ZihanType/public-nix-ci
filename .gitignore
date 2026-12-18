@@ -1,2 +1,8 @@
-# 本地 Wrangler 的账号缓存和运行时数据
-.wrangler/
+# 读取网关的依赖、发行核心、本地凭据和运行时数据
+/nix-cache/node_modules/
+/nix-cache/build/
+/nix-cache/.cloudflare/
+/nix-cache/.dev.vars
+/nix-cache/.dev.vars.*
+/nix-cache/.env
+/nix-cache/.env.*

@@ -5,14 +5,27 @@ import { createServer } from 'node:http';
 
 const read = name => readFileSync(new URL('../../.github/workflows/' + name, import.meta.url), 'utf8');
 
+test('网关离线构建按核心、下载模式和工具链隔离缓存，只交付已验证的部署目录', () => {
+  const workflow = read('deploy-nix-cache-worker.yml');
+  const [build, deploy] = workflow.split('  deploy-worker:');
+  assert.doesNotMatch(build, /secrets\.|CLOUDFLARE_API_TOKEN|ensure-subdomain/);
+  assert.match(build, /key: .*inputs\.nar_delivery.*worker-core\.outputs\.digest.*config\.ts.*package\*\.json/);
+  assert.match(build, /npm run build[\s\S]+cf deploy --prebuilt --dry-run[\s\S]+cf dev /);
+  assert.match(build, /upload-artifact@[\s\S]+path: nix-cache\/\.cloudflare\/output\/v1\//);
+  assert.match(deploy, /if: inputs\.deploy[\s\S]+download-artifact@[\s\S]+path: nix-cache\/\.cloudflare\/output\/v1/);
+  assert.doesNotMatch(deploy, /npm run build|cf build/);
+});
+
 test('切换 Worker 前须用线上只读令牌确认私有包和两端签名探针，切换后仍需真实下载', () => {
   const workflow = read('deploy-nix-cache-worker.yml');
   const [deploy, verify] = workflow.split('  deploy-worker:')[1].split('  verify-reader:');
-  const [before, publish] = deploy.split('uses: cloudflare/wrangler-action@');
+  const [before, publish] = deploy.split('cf deploy --prebuilt --no-provision --secrets-file');
   assert.ok(publish && verify);
   assert.match(before, /uses: ZihanType\/nixcache-oci\/actions\/install@/);
   assert.match(before, /GH_TOKEN: \$\{\{ secrets\.NIXCACHE_GHCR_READ_TOKEN \}\}/);
-  assert.match(before, /\.vars\.NIXCACHE_REPO == \$repo/);
+  assert.match(before, /\.env\.NIXCACHE_REPO\.value == \$repo/);
+  assert.match(before, /\.env\.NIXCACHE_NAR_DELIVERY\.value == \$delivery/);
+  assert.match(before, /nixcache probe[\s\S]*node ensure-subdomain\.mjs[\s\S]*umask 077/);
   assert.match(before, /gh api .*\.visibility[\s\S]+test "\$visibility" = private/);
   assert.match(before, /for system in aarch64-darwin x86_64-linux; do[\s\S]+nixcache probe --system "\$system"[\s\S]+--max-bytes 65536/);
   assert.doesNotMatch(before, /continue-on-error|\|\| true/);
