@@ -1,6 +1,6 @@
 # 私有 Nix 二进制缓存
 
-为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。工作流固定使用 [nixcache-oci v5.0.0](https://github.com/ZihanType/nixcache-oci/releases/tag/v5.0.0)，所有平台共用一个生产索引。切换步骤见[升级与故障恢复](#升级与故障恢复)。
+为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。工作流固定使用 [nixcache-oci v5.0.1](https://github.com/ZihanType/nixcache-oci/releases/tag/v5.0.1)，所有平台共用一个生产索引。切换步骤见[升级与故障恢复](#升级与故障恢复)。
 
 ## 长期需求与验收条件
 
@@ -144,7 +144,7 @@ fork 的 `NIXCACHE_UPLOAD_JOURNAL` 在 HTTP 客户端消费请求体时记录大
 
 排障时下载对应尝试的 `ghcr-storage-report-attempt-*`，先看 `inventory.issues`，再用 `inventory.failures` 定位读取阶段、操作、对象摘要或版本页、是否属于生产数据、可取得的状态码和尝试次数。报告只保留固定的错误分类和经过约束的字段，避免公开临时下载地址、认证信息及响应正文。
 
-生产保留期为 **3 天（72 小时）**。工作流调用 `ZihanType/nixcache-oci/actions/gc@v5.0.0`，显式传入 `retention-days: 3`。成功发布刷新完整私有依赖闭包和本次构建依赖集合，客户端下载不刷新。没有永久保护的最新配置。超过 3 天未再次发布就可退出生产索引，恰好 3 天的边界仍保留。
+生产保留期为 **3 天（72 小时）**。工作流调用 `ZihanType/nixcache-oci/actions/gc@v5.0.1`，显式传入 `retention-days: 3`。成功发布刷新完整私有依赖闭包和本次构建依赖集合，客户端下载不刷新。没有永久保护的最新配置。超过 3 天未再次发布就可退出生产索引，恰好 3 天的边界仍保留。
 
 上传时间保存在独立的压缩账本，顶层索引指向其已提交摘要。纯续期只写账本与顶层指针，复用全局索引的根和内容分片。失败或未提交的发布不续期。初始化、构建、GC、统计共用 `nixcache-operations` 工作流级锁。从构建读取和上传到发布结束都处于同一次互斥范围，避免复用条目在发布前被 GC 移除。所有写入端须采用同一并发约束，不能在切换后混用旧工作流或绕过锁直接发布、回收。
 
@@ -164,7 +164,7 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 
 ## 工具发行与职责边界
 
-工作流统一引用 `ZihanType/nixcache-oci/actions/<名称>@v5.0.0`。安装器直接下载匹配平台的 `nixcache`，验证 SHA-256 后加入 PATH。Worker 核心来自同一份发行清单。本仓库负责构建私有系统、控制访问、部署和验收，工具仓库负责通用实现与发版。
+工作流统一引用 `ZihanType/nixcache-oci/actions/<名称>@v5.0.1`。安装器直接下载匹配平台的 `nixcache`，验证 SHA-256 后加入 PATH。Worker 核心来自同一份发行清单。本仓库负责构建私有系统、控制访问、部署和验收，工具仓库负责通用实现与发版。
 
 受控 NAR 清单按流式归档上限校验大小，默认 16 GiB；读取清单只检查描述符，不下载归档内容。索引、上传时间账本等缓冲元数据仍保持 64 MiB 上限，避免大于 64 MiB 的构建工具归档在上传复用或 GC 扫描时被误拒绝。
 
@@ -183,7 +183,15 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 
 ### 首次建包中断与重试
 
-首次建包时，公共仓库的工作流可能创建继承公开访问权限的空包。若初始化提示 `cannot confirm expected GHCR package visibility`，先确认目标只有 `nixcache-empty-v9` 标记。由包管理员在 Package settings 检查可见性和 Actions 访问权限，确认包为 Private、匿名访问被拒绝且本仓库有管理权限后，再重试 `init-nix-cache`。若发现意外内容，停止切换并排查。不要关闭 `NIXCACHE_REQUIRE_PRIVATE`。
+首次建包失败后，先核对报错中的包名。新包在确认私有前只能写入不含私有数据的 `nixcache-empty-v9` 标记。若发现意外内容，停止切换并排查。保留 `NIXCACHE_REQUIRE_PRIVATE=true`。
+
+| 初始化错误 | 处理方法 |
+| --- | --- |
+| 当前为 `public`（公开） | 在 Package settings 核对目标。[GitHub 的可见性说明](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)指出已经公开的包无法改回私有。请改用私有目标，并同步调整各工作流及读取网关的目标配置 |
+| 当前为 `internal`（企业内部可见） | 请包管理员在 Package settings 将可见性设为 Private，核对 Actions 访问权限 |
+| 无法确认可见性 | 检查目标仓库名、令牌的包读取权限和 Actions 访问权限。若刚创建包，等待 GitHub 同步后重试 |
+
+确认目标正确、缓存包为 Private、匿名读取被拒绝且本仓库有写入权限后，再运行 `init-nix-cache`。已完成初始化的缓存包可直接复用。
 
 若发布前输入已变化或旧回执涉及的内容已被回收，整轮重建。保留期内的共享 NAR 在最后一个引用退出索引后才会进入物理删除批次。
 
