@@ -6,7 +6,7 @@ on:
     - cron: '17 20 * * *'
   workflow_dispatch:
 
-# 统计也参与整体互斥，防止构建上传或 GC 删除改变扫描对象。
+# 统计也参与整体互斥，避免初始化、构建上传或 GC 删除改变扫描对象。
 concurrency:
   group: nixcache-operations
   queue: max
@@ -26,7 +26,7 @@ jobs:
       packages: read
     steps:
       - name: 在 Summary 展示 GHCR 可核算占用
-        uses: ZihanType/nixcache-oci/actions/report@v4.0.0
+        uses: ZihanType/nixcache-oci/actions/report@v5.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           kind: inventory

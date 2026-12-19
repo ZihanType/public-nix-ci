@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 
 const read = name => readFileSync(new URL('../../.github/workflows/' + name, import.meta.url), 'utf8');
@@ -32,10 +33,11 @@ test('切换 Worker 前须用线上只读令牌确认私有包和两端签名探
   assert.match(verify, /needs: deploy-worker[\s\S]+nix copy[\s\S]+nix store verify/);
 });
 
-test('构建、GC、统计整体共用固定排队锁，同次构建按发现的平台并行', () => {
+test('初始化、构建、GC、统计共用固定排队锁，同次构建按发现的平台并行', () => {
+  const init = read('init-nix-cache.yml');
   const build = read('build-nix-cache.yml'), gc = read('gc-nix-cache.yml'), report = read('report-nix-cache.yml');
   assert.doesNotMatch(gc, /install-nix-action|nix-installer-action/);
-  for (const workflow of [build,gc,report]) {
+  for (const workflow of [init,build,gc,report]) {
     const concurrency = workflow.match(/^concurrency:\n((?:  .+\n)+)/m)?.[1];
     assert.match(concurrency ?? '', /^  group: nixcache-operations$/m);
     assert.match(concurrency, /^  queue: max$/m);
@@ -47,29 +49,42 @@ test('构建、GC、统计整体共用固定排队锁，同次构建按发现的
   assert.equal(build.match(/nix flake update --flake/g)?.length, 1);
   assert.ok(build.indexOf('nix flake update --flake') < build.indexOf('build-systems.mjs plan'));
   assert.match(build, /ref: .*needs.validate-runtime.outputs.revision/);
-  for (const workflow of [build,gc,report,read('deploy-nix-cache-worker.yml')]) {
+  for (const workflow of [init,build,gc,report,read('deploy-nix-cache-worker.yml')]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v4.0.0'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v5.0.0'));
   }
   assert.ok(build.includes('nixcache-oci/actions/capture@') && build.includes('nixcache-oci/actions/promote@'));
   assert.equal(build.match(/public-key: .*env.NIXCACHE_PUBLIC_KEY/g)?.length,4);
   assert.doesNotMatch(build, /track-uploads:/);
-  assert.match(build, /prepare-cache:[\s\S]+capture --prepare-private[\s\S]+build-cache:\s+needs: \[validate-runtime, prepare-cache\]/);
+  assert.doesNotMatch(build, /prepare-cache|prepare-step|--prepare-private|nixcache-oci\/actions\/init@|nixcache init\b/);
+  assert.match(build, /^  build-cache:\n    needs: validate-runtime$/m);
+  assert.match(build, /report-uploads:[\s\S]+needs: \[validate-runtime, build-cache, publish-index\]/);
   assert.doesNotMatch(build, /unsigned:|nixcache-oci\/gc@|kind: inventory/);
   assert.match(build, /kind: metrics/);
-  const validate = build.split('  prepare-cache:')[0];
+  const validate = build.split('  build-cache:')[0];
   assert.match(validate, /uses: cachix\/install-nix-action@[\s\S]+node --test nix-cache\/tests/);
-  const prepare = build.split('  prepare-cache:')[1].split('  build-cache:')[0];
-  const name = build.match(/^          prepare-step: (.+)$/m)?.[1];
-  assert.ok(name && prepare.includes('      - name: ' + name + '\n'));
-  assert.match(prepare, /NIXCACHE_UPLOAD_JOURNAL: .*\/prepare\.jsonl/);
-  assert.match(prepare, /if: always\(\)[\s\S]+name: nixcache-upload-prepare-attempt-.*github\.run_attempt[\s\S]+path: .*\/prepare\.jsonl/);
   assert.match(gc, /retention-days: '3'/);
   assert.match(gc, /cron: '17 19 \* \* \*'/);
   assert.match(gc, /max-deletions: '1000'/);
   assert.match(report, /cron: '17 20 \* \* \*'/);
   for (const workflow of [gc,report]) assert.match(workflow, /^  workflow_dispatch:/m);
   assert.doesNotMatch(report, /continue-on-error|collect-upload-metrics|needs:/);
+});
+
+test('只有手动初始化能创建私有缓存，独立汇总各次尝试的上传量', () => {
+  const workflow = read('init-nix-cache.yml');
+  const [init, report] = workflow.split('\n  report-uploads:');
+  assert.ok(report);
+  assert.equal(init.split('\non:\n')[1].split(/\n\S/)[0].trim(), 'workflow_dispatch:');
+  const repo = read('build-nix-cache.yml').match(/^  NIXCACHE_REPO: .+$/m)[0];
+  assert.ok(init.split('\n').includes(repo));
+  assert.match(init, /NIXCACHE_REQUIRE_PRIVATE: 'true'[\s\S]*packages: write/);
+  assert.doesNotMatch(workflow, /secrets\.|checkout@|install-nix-action|capture-step:|publish-step:|gc-step:/);
+  const name = report.match(/^          prepare-step: (.+)$/m)?.[1];
+  assert.ok(name && init.includes('      - name: ' + name + '\n        uses: ZihanType/nixcache-oci/actions/init@'));
+  assert.match(init, /repo: \$\{\{ env.NIXCACHE_REPO \}\}\s+metrics: 'true'/);
+  assert.match(report, /needs: init-cache\s+if: always\(\) && !cancelled\(\)[\s\S]+actions: read[\s\S]+actions\/report@[\s\S]+kind: metrics/);
+  assert.doesNotMatch(report, /packages:/);
 });
 
 test('只读占用统计为历史对象和最终复核预留请求及时间，上传计量沿用默认设置', () => {
@@ -129,6 +144,20 @@ test('安装代理工具前，Nix 不能请求尚未启动的回环缓存', asyn
 test('私有任务仅在代理就绪后构建，失败时仍清理代理', () => {
   const build = read('build-nix-cache.yml');
   assert.match(build, /operation: start[\s\S]+build-systems\.mjs" build[\s\S]+if: always\(\) && steps.ghcr-proxy.outcome == 'success'[\s\S]+operation: stop/);
-  assert.ok(build.indexOf('确认上传目标为私有') < build.indexOf('nixcache-oci/actions/capture@'));
+  assert.match(build, /确认上传目标为私有[\s\S]*gh api .*\.visibility[\s\S]*exit 1[\s\S]*nixcache-oci\/actions\/capture@/);
   assert.ok(build.includes('upstream: https://cache.nixos.org'));
+});
+
+test('编译前通过已启动的代理读取索引，无法读取时提示检查权限或初始化并停止', () => {
+  const workflow = read('build-nix-cache.yml');
+  const between = workflow.split('operation: start')[1].split('build-systems.mjs" build')[0];
+  const script = between.split('        run: |\n')[1].split('\n      - name:')[0];
+  for (const status of [0, 22]) {
+    // 用 curl 的 HTTP 失败退出码 22 模拟索引不可读，避免访问真实回环端口。
+    const result = spawnSync('bash', ['-e', '-c', 'curl() { echo "$*"; return ' + status + '; }\n' + script], { encoding: 'utf8' });
+    assert.match(result.stdout, /--fail .*--request POST http:\/\/127\.0\.0\.1:37515\/_refresh/);
+    assert.equal(result.status, status === 0 ? 0 : 1);
+    if (status) assert.match(result.stdout, /::error::.*权限.*init-nix-cache/);
+    else assert.doesNotMatch(result.stdout, /::error::/);
+  }
 });

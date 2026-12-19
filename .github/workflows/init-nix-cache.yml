@@ -1,0 +1,44 @@
+name: init-nix-cache
+
+on:
+  workflow_dispatch:
+
+# 初始化会写入空索引和账本，必须与构建、GC、统计共用工作流级互斥队列。
+concurrency:
+  group: nixcache-operations
+  queue: max
+  cancel-in-progress: false
+
+env:
+  NIXCACHE_REQUIRE_PRIVATE: 'true'
+  NIXCACHE_REPO: zihantype/public-nix-ci-private
+
+jobs:
+  init-cache:
+    name: 初始化私有缓存
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: 为私有缓存建立全局生产索引和上传时间账本
+        uses: ZihanType/nixcache-oci/actions/init@v5.0.0
+        with:
+          repo: ${{ env.NIXCACHE_REPO }}
+          metrics: 'true'
+
+  report-uploads:
+    name: 本次初始化实际上传量
+    needs: init-cache
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: 在 Summary 汇总各次尝试的实际上传量
+        uses: ZihanType/nixcache-oci/actions/report@v5.0.0
+        continue-on-error: true
+        with:
+          kind: metrics
+          prepare-step: 为私有缓存建立全局生产索引和上传时间账本
