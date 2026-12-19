@@ -189,6 +189,8 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 
 ## 历史验收记录
 
+- [v5.0.0 临时包首次初始化](https://github.com/ZihanType/nixcache-oci/actions/runs/50452076697/job/155674530425)及[正式发行](https://github.com/ZihanType/nixcache-oci/actions/runs/50453050782)通过。2026-12-19 在[已有私有缓存上运行初始化](https://github.com/ZihanType/public-nix-ci/actions/runs/50454057643)，报告完整、上传 0 字节，前后均为 2176 个包版本，全局生产索引和上传时间账本的版本号及摘要均未变化。
+- [v5.0.0 日常构建验收](https://github.com/ZihanType/public-nix-ci/actions/runs/50454154937)用时 6 分 43 秒。平台发现结束的同一秒创建两个构建任务，均在编译前用 1 秒读取索引。私有状态复查、发布、探针下载和验签通过。报告只含两个平台及索引发布，共 501922 字节，初始化计量独立。此次未启用预热或完整闭包验收。
 - [v4.0.0 首次重建](https://github.com/ZihanType/public-nix-ci/actions/runs/50074374166)：旧包清空后沿用原名。首次准备在检测到公开空包时停止，改为私有并确认匿名请求被拒绝后重试。两个平台均成功构建、统一发布并通过探针和完整闭包验收。
 - [v4.0.0 读取网关切换](https://github.com/ZihanType/public-nix-ci/actions/runs/50089450842)：部署前确认长期只读令牌能读取两个平台的签名探针。沿用原地址和直链模式。macOS 探针一次通过，Linux 首次下载读取 narinfo 时返回 502，单独重试验收成功。该次 502 的原因尚未确定。
 - [fork v1.1.0 完整 CI](https://github.com/ZihanType/nixcache-oci/actions/runs/47081830344)：269 项 Rust 测试、Clippy、三个平台工具构建、Nix/VM/Wasm/Loom 及真实 GHCR 生命周期回归；7 个发行资产与清单散列一致。
