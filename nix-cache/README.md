@@ -1,6 +1,6 @@
 # 私有 Nix 二进制缓存
 
-为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。工作流固定使用 [nixcache-oci v6.0.0](https://github.com/ZihanType/nixcache-oci/releases/tag/v6.0.0)，所有平台共用一个生产索引。切换步骤见[升级与故障恢复](#升级与故障恢复)。
+为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。工作流固定使用 [nixcache-oci v6.0.1](https://github.com/ZihanType/nixcache-oci/releases/tag/v6.0.1)，所有平台共用一个生产索引。切换步骤见[升级与故障恢复](#升级与故障恢复)。
 
 ## 长期需求与验收条件
 
@@ -41,7 +41,7 @@
 
 每次派发都使用随机生成的关联码。公开标题为 `build-nix-cache request=<关联码>`，手动和定时运行使用公开运行编号。私有提交只用于内部检出和校验。构建与发布任务从同一份认证密文恢复输入标识，不在任务输出、命令日志或公开摘要中显示私有提交、锁文件摘要、实例名、Store 路径和对象摘要。
 
-首次部署前按[附件管理说明](https://github.com/ZihanType/nixcache-oci/blob/v6.0.0/docs/operations.md#加密附件)准备密钥。输入与每个平台唯一一份加密回执保留一天，GC 报告、盘点和敏感故障诊断加密保留七天。下载并解压后，用 `nixcache artifact decrypt file.enc --output result.json` 恢复。其他机器可从私有仓库的 `artifact-key.age` 交互导入，备份密码不随仓库同步。计量只含请求计数和字节。历史运行按原保存期限到期。
+首次部署前按[附件管理说明](https://github.com/ZihanType/nixcache-oci/blob/v6.0.1/docs/operations.md#加密附件)准备密钥。输入与每个平台唯一一份加密回执保留一天，GC 报告、盘点和敏感故障诊断加密保留七天。下载并解压后，用 `nixcache artifact decrypt file.enc --output result.json` 恢复。其他机器可从私有仓库的 `artifact-key.age` 交互导入，备份密码不随仓库同步。计量只含请求计数和字节。历史运行按原保存期限到期。
 
 ## 日常流程
 
@@ -151,7 +151,7 @@ fork 的 `NIXCACHE_UPLOAD_JOURNAL` 在 HTTP 客户端消费请求体时记录大
 
 排障时下载对应尝试的 `ghcr-storage-report-attempt-*`，先看 `inventory.issues`，再用 `inventory.failures` 定位读取阶段、操作、对象摘要或版本页、是否属于生产数据、可取得的状态码和尝试次数。报告只保留固定的错误分类和经过约束的字段，避免公开临时下载地址、认证信息及响应正文。
 
-生产保留期为 **3 天（72 小时）**。工作流调用 `ZihanType/nixcache-oci/actions/gc@v6.0.0`，显式传入 `retention-days: 3`。成功发布刷新完整私有依赖闭包和本次构建依赖集合，客户端下载不刷新。没有永久保护的最新配置。超过 3 天未再次发布就可退出生产索引，恰好 3 天的边界仍保留。
+生产保留期为 **3 天（72 小时）**。工作流调用 `ZihanType/nixcache-oci/actions/gc@v6.0.1`，显式传入 `retention-days: 3`。成功发布刷新完整私有依赖闭包和本次构建依赖集合，客户端下载不刷新。没有永久保护的最新配置。超过 3 天未再次发布就可退出生产索引，恰好 3 天的边界仍保留。
 
 v10 生产清单依次引用根索引、独立压缩账本和 32 个分片中的非空层。纯续期只写账本与生产清单，复用全局索引的根和内容分片。失败或未提交的发布不续期。初始化、构建、GC、统计共用 `nixcache-operations` 工作流级锁。从构建读取和上传到发布结束都处于同一次互斥范围，避免复用条目在发布前被 GC 移除。所有写入端须采用同一并发约束，不能在切换后混用旧工作流或绕过锁直接发布、回收。
 
@@ -173,7 +173,7 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 
 ## 工具发行与职责边界
 
-工作流统一引用 `ZihanType/nixcache-oci/actions/<名称>@v6.0.0`。安装器直接下载匹配平台的 `nixcache`，验证 SHA-256 后加入 PATH。Worker 核心来自同一份发行清单。本仓库负责构建私有系统、控制访问、部署和验收，工具仓库负责通用实现与发版。
+工作流统一引用 `ZihanType/nixcache-oci/actions/<名称>@v6.0.1`。安装器直接下载匹配平台的 `nixcache`，验证 SHA-256 后加入 PATH。Worker 核心来自同一份发行清单。本仓库负责构建私有系统、控制访问、部署和验收，工具仓库负责通用实现与发版。
 
 受控 NAR 清单按流式归档上限校验大小，默认 16 GiB；读取清单只检查描述符，不下载归档内容。索引、上传时间账本等缓冲元数据仍保持 64 MiB 上限，避免大于 64 MiB 的构建工具归档在上传复用或 GC 扫描时被误拒绝。
 
