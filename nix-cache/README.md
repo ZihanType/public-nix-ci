@@ -206,6 +206,10 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 
 ## 历史验收记录
 
+- 2026-12-21 按[切换规则](docs/adr/0011-rebuild-cache-under-the-same-name.md)清空旧包、原名重建。[初始化](https://github.com/ZihanType/public-nix-ci/actions/runs/50651215790)发现新包公开时停在空标记，在浏览器设为 Private 并核对匿名访问被拒绝后重试。v6.0.0 首次发布遇到清单层数上限，[v6.0.1 完整重建](https://github.com/ZihanType/public-nix-ci/actions/runs/50659199033)已统一提交 34 层，两个平台的探针和全部运行时闭包均通过验收。
+- [v6.0.1 线上网关](https://github.com/ZihanType/public-nix-ci/actions/runs/50664276355)沿用原地址和临时直链，两个平台的未授权拒绝、下载和签名验证均通过。[跨仓库派发](https://github.com/ZihanType/public-nix-ci/actions/runs/50664506432)按随机关联码精确监听，用时 5 分 6 秒。两端捕获都复用了代理读取的全部 32 个分片，发布端读取 32 片耗时 1.529 秒。
+- [GC](https://github.com/ZihanType/public-nix-ci/actions/runs/50664567782)通过 Action 默认的 `github.token` 完成扫描，没有符合保留期条件的删除对象，上传 0 字节，未发出 DELETE 请求。[单独的权限探测](https://github.com/ZihanType/public-nix-ci/actions/runs/50665284234)已使用默认令牌创建并删除专用空版本，复查通过。[存储盘点](https://github.com/ZihanType/public-nix-ci/actions/runs/50664583831)耗时 98 秒，可核算占用 12.19 GB。
+
 - [v5.0.0 临时包首次初始化](https://github.com/ZihanType/nixcache-oci/actions/runs/50452076697/job/155674530425)及[正式发行](https://github.com/ZihanType/nixcache-oci/actions/runs/50453050782)通过。2026-12-19 在[已有私有缓存上运行初始化](https://github.com/ZihanType/public-nix-ci/actions/runs/50454057643)，报告完整、上传 0 字节，前后均为 2176 个包版本，全局生产索引和上传时间账本的版本号及摘要均未变化。
 - [v5.0.0 日常构建验收](https://github.com/ZihanType/public-nix-ci/actions/runs/50454154937)用时 6 分 43 秒。平台发现结束的同一秒创建两个构建任务，均在编译前用 1 秒读取索引。私有状态复查、发布、探针下载和验签通过。报告只含两个平台及索引发布，共 501922 字节，初始化计量独立。此次未启用预热或完整闭包验收。
 - [v4.0.0 首次重建](https://github.com/ZihanType/public-nix-ci/actions/runs/50074374166)：旧包清空后沿用原名。首次准备在检测到公开空包时停止，改为私有并确认匿名请求被拒绝后重试。两个平台均成功构建、统一发布并通过探针和完整闭包验收。
