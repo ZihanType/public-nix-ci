@@ -16,8 +16,8 @@ export default defineConfig({
       NIXCACHE_REPO: bindings.text('zihantype/public-nix-ci-private'),
       REGISTRY_USERNAME: bindings.text('ZihanType'),
       NIXCACHE_NAR_DELIVERY: bindings.text(delivery),
-      // 仅在全局索引明确未命中时，由认证入口处理官方回退。
-      NIXCACHE_UPSTREAM_CACHES: bindings.text(''),
+      // 仅在全局索引明确未命中时，由 Rust 核心处理官方回退。
+      NIXCACHE_UPSTREAM_CACHES: bindings.text('https://cache.nixos.org'),
       GITHUB_TOKEN: bindings.secret(),
       NIXCACHE_CLIENT_AUTH: bindings.secret(),
     },

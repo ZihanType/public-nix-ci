@@ -60,7 +60,7 @@ and npm exec -- cf deploy --prebuilt --dry-run --no-provision
 
 元数据从 GHCR 获取，在实例内存中缓存。仅在核心明确返回 404 时，入口才向 `cache.nixos.org` 请求 NAR 或 narinfo。认证信息不会随请求发送，只转发 Range 和 If-Range。后端故障返回错误。
 
-Rust/Wasm 核心根据全局索引定位 NAR，处理注册表认证、临时错误重试、范围请求和直链。JavaScript 入口负责客户端认证、官方回退和响应限制。
+Rust/Wasm 核心根据全局索引定位 NAR，处理注册表认证、临时错误重试、范围请求和直链。JavaScript 入口负责客户端认证和响应限制。仅当核心确认内容缺失时，由核心向固定的 `https://cache.nixos.org` 回源，禁止将客户端凭据传给上游。
 
 - `proxy` 模式直接转发 Cloudflare 原生正文流，正文无需逐块进入 Wasm 或整份载入内存。跨域跳转移除 Authorization，保留 Range 和 If-Range，并核对 206 的范围和长度。Runner 本地的 Rust 代理另外校验完整归档的 SHA-256。
 - `redirect` 模式只跟随 GHCR 同源跳转。遇到 GHCR 返回的 HTTPS 临时 CDN 地址即取消注册表响应正文，返回无正文的 307，不再请求 CDN。下载目标仅接受 `pkg-containers.githubusercontent.com`，要求带查询串且不含用户信息、非默认端口或片段。不合规跳转或 GHCR 直接返回正文均产生错误，不静默恢复长连接代理。入口仅允许核心返回受限跳转，仅为 NAR 接受合法的 307，元数据不能跳到外部。
@@ -75,7 +75,7 @@ Rust/Wasm 核心根据全局索引定位 NAR，处理注册表认证、临时错
 
 构建流程保留以下长期检查：
 
-- Node 测试覆盖客户端认证边界、全局索引读取、官方回退和重定向目标限制。网关只允许合法的私有 NAR 临时直链，不会将入口凭据传给 CDN。
+- Node 测试覆盖客户端认证边界和重定向目标限制，工具仓库的 Wasm 测试覆盖索引读取、令牌复用、官方回源和范围响应。网关只允许合法的私有 NAR 临时直链，不会将入口凭据传给 CDN。
 - 本地可用 Nix 时，客户端回归用本地回环服务主动截断下载，确认 Nix 重新访问认证入口、取得新地址并从已接收字节续传，且跨域不传递入口口令。无 Nix 的环境明确跳过此项；它不代替真实 CDN 网络验收。
 - `cf deploy --prebuilt --dry-run` 和 `cf workers check --prebuilt` 验证部署产物和本地启动。`cf dev` 在回环地址加载真实发行版 Wasm，使用临时测试凭据检查未认证、错误凭据和有效凭据的行为。部署后分别下载两个平台的小探针并验签。
 
