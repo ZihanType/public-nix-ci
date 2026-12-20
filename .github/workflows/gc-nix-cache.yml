@@ -24,25 +24,18 @@ jobs:
     permissions:
       contents: read
       packages: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GITHUB_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
-      - name: 确认回收目标为私有 GHCR 包
-        run: |
-          visibility=$(gh api users/ZihanType/packages/container/public-nix-ci-private%2Fnix-cache --jq .visibility)
-          test "$visibility" = private
       - name: 按最近 3 天成功发布回收缓存
         id: gc
-        uses: ZihanType/nixcache-oci/actions/gc@v5.0.1
+        uses: ZihanType/nixcache-oci/actions/gc@v6.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           metrics: 'true'
           retention-days: '3'
           # 用户指定每日单次上限 1000，失败和余量由后续运行继续处理。
           max-deletions: '1000'
-      - name: 保存 GC 路径与归档回收明细
+      - name: 保存加密 GC 明细
         if: always() && steps.gc.outputs.report-file != ''
         uses: actions/upload-artifact@v7
         with:
@@ -62,8 +55,8 @@ jobs:
       actions: read
     steps:
       - name: 在 Summary 汇总各次尝试的实际上传量
-        uses: ZihanType/nixcache-oci/actions/report@v5.0.1
+        uses: ZihanType/nixcache-oci/actions/report@v6.0.0
         continue-on-error: true
         with:
           kind: metrics
-          gc-step: 按最近 3 天成功发布回收缓存
+          gc-job: 回收过期 OCI 缓存

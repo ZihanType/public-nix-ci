@@ -13,6 +13,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  NIXCACHE_REQUIRE_PRIVATE: 'true'
   NIXCACHE_REPO: zihantype/public-nix-ci-private
 
 jobs:
@@ -26,8 +27,9 @@ jobs:
       packages: read
     steps:
       - name: 在 Summary 展示 GHCR 可核算占用
-        uses: ZihanType/nixcache-oci/actions/report@v5.0.1
+        uses: ZihanType/nixcache-oci/actions/report@v6.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           kind: inventory
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           request-budget: '60000'

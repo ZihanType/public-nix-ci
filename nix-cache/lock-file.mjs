@@ -1,6 +1,7 @@
 // ADR-0007：各平台固定使用同一私有提交和锁文件，预热时只传递密文。
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -27,20 +28,21 @@ export function unseal(data, key, context) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { RUNNER_TEMP, GITHUB_OUTPUT, GITHUB_RUN_ID, NIXCACHE_REVISION,
-    NIXCACHE_LOCK_KEY, NIXCACHE_LOCK_HASH, NIXCACHE_PREWARM } = process.env;
-  const context = GITHUB_RUN_ID + '/' + NIXCACHE_REVISION;
+  const { RUNNER_TEMP, GITHUB_RUN_ID, NIXCACHE_LOCK_KEY, NIXCACHE_PREWARM } = process.env;
+  const input = join(RUNNER_TEMP, 'input-id');
+  const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const context = GITHUB_RUN_ID + '/' + revision;
   const prewarm = NIXCACHE_PREWARM === 'true';
   const encrypted = join(RUNNER_TEMP, 'flake.lock.enc');
   const digest = lock => createHash('sha256').update(lock).digest('hex');
   if (process.argv[2] === 'save') {
     const lock = readFileSync('flake.lock');
     if (prewarm) writeFileSync(encrypted, seal(lock, NIXCACHE_LOCK_KEY, context));
-    appendFileSync(GITHUB_OUTPUT, 'lock_hash=' + digest(lock) + '\n');
+    writeFileSync(input, revision + '-' + digest(lock), { mode: 0o600 });
   } else if (process.argv[2] === 'restore') {
     try {
       const lock = prewarm ? unseal(readFileSync(encrypted), NIXCACHE_LOCK_KEY, context) : readFileSync('flake.lock');
-      if (digest(lock) !== NIXCACHE_LOCK_HASH) throw new Error('锁文件摘要不一致');
+      if (revision + '-' + digest(lock) !== readFileSync(input, 'utf8')) throw new Error('锁文件摘要不一致');
       if (prewarm) writeFileSync('flake.lock', lock);
     } catch {
       throw new Error('无法验证本轮锁文件，请重新运行完整工作流');

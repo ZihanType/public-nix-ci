@@ -1,6 +1,6 @@
 name: build-nix-cache
 run-name: >-
-  build-nix-cache source-run=${{ github.event.client_payload.source_run_id || 'manual' }}.${{ github.event.client_payload.source_run_attempt || '0' }} sha=${{ github.event.client_payload.commit_sha || github.sha }}
+  build-nix-cache request=${{ github.event.client_payload.request_id || github.run_id }}
 
 on:
   repository_dispatch:
@@ -37,9 +37,7 @@ jobs:
   validate-runtime:
     name: 检查缓存边界并发现构建平台
     outputs:
-      revision: ${{ steps.source.outputs.revision }}
       targets: ${{ steps.plan.outputs.targets }}
-      lock_hash: ${{ steps.lock.outputs.lock_hash }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -49,17 +47,14 @@ jobs:
         with:
           node-version: '26'
 
-      - name: 检出私有配置以确定本轮输入
-        uses: actions/checkout@v7
-        with:
-          repository: ZihanType/nix-configs
-          token: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
-          ref: ${{ github.event.client_payload.commit_sha || 'main' }}
-          persist-credentials: false
-          path: nix-configs
-      - name: 固定私有仓库提交
-        id: source
-        run: echo "revision=$(git -C nix-configs rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: ZihanType/nixcache-oci/actions/install@v6.0.0
+      - name: 检出本轮私有输入
+        env:
+          PRIVATE_REPO_ACCESS_TOKEN: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
+        run: |
+          mkdir nix-configs
+          cd nix-configs
+          bash ../nix-cache/checkout.sh || { echo '::error::无法检出本轮私有输入'; exit 1; }
       - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
@@ -69,27 +64,42 @@ jobs:
       - name: 仅在预热时更新一次锁文件
         if: env.NIXCACHE_PREWARM == 'true'
         working-directory: nix-configs
-        run: nix flake update --flake "path:."
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: bash ../nix-cache/private-run.sh prewarm nix flake update --flake "path:."
       - name: 从私有 flake 发现构建平台并核对 Runner 映射
         id: plan
         working-directory: nix-configs
-        run: node ../nix-cache/build-systems.mjs plan
-      - name: 固定锁文件摘要并加密预热输入
-        id: lock
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: bash ../nix-cache/private-run.sh plan node ../nix-cache/build-systems.mjs plan
+      - name: 加密本轮输入标识及可选的预热锁文件
         working-directory: nix-configs
         env:
-          NIXCACHE_REVISION: ${{ steps.source.outputs.revision }}
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           NIXCACHE_LOCK_KEY: ${{ secrets.NIXCACHE_LOCK_KEY }}
-        run: node ../nix-cache/lock-file.mjs save
-      - name: 传递加密的预热锁文件
-        if: env.NIXCACHE_PREWARM == 'true'
+        run: |
+          bash ../nix-cache/private-run.sh inputs node ../nix-cache/lock-file.mjs save
+          nixcache artifact seal inputs "$RUNNER_TEMP/input-id" "$RUNNER_TEMP/input.enc"
+          if [[ "$NIXCACHE_PREWARM" == true ]]; then test -s "$RUNNER_TEMP/flake.lock.enc"; fi
+      - name: 传递已认证的密文
         uses: actions/upload-artifact@v7
         with:
-          name: nixcache-prewarm-lock
-          path: ${{ runner.temp }}/flake.lock.enc
+          name: nixcache-inputs
+          path: |
+            ${{ runner.temp }}/input.enc
+            ${{ runner.temp }}/flake.lock.enc
           retention-days: 1
           if-no-files-found: error
           overwrite: true
+      - name: 保存加密构建诊断
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: diagnostic-plan-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/build-diagnostic.enc
+          retention-days: 7
+          if-no-files-found: ignore
 
   build-cache:
     needs: validate-runtime
@@ -105,8 +115,6 @@ jobs:
         target: ${{ fromJSON(needs.validate-runtime.outputs.targets) }}
     env:
       NIXCACHE_SYSTEM: ${{ matrix.target.system }}
-      NIXCACHE_REVISION: ${{ needs.validate-runtime.outputs.revision }}
-      NIXCACHE_LOCK_HASH: ${{ needs.validate-runtime.outputs.lock_hash }}
       # 各平台安装 Nix 时共用的第三方依赖缓存。
       NIXCACHE_EXTRA_SUBSTITUTERS: >-
         https://cache.soopy.moe
@@ -124,34 +132,31 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: public-ci-tools
+          persist-credentials: false
       - name: 将发布逻辑移到构建源目录之外
         run: mv public-ci-tools "$RUNNER_TEMP/public-ci"
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
-      - name: 检出发现构建平台时使用的私有提交
-        uses: actions/checkout@v7
+      - uses: ZihanType/nixcache-oci/actions/install@v6.0.0
+      - name: 取回本轮加密输入
+        uses: actions/download-artifact@v8
         with:
-          repository: ZihanType/nix-configs
-          token: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
-          ref: ${{ needs.validate-runtime.outputs.revision }}
-          persist-credentials: false
-      - name: 取回本轮预热输入
-        if: env.NIXCACHE_PREWARM == 'true'
+          name: nixcache-inputs
+          path: ${{ runner.temp }}
+      - name: 验证本轮输入来源
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --name nixcache-prewarm-lock --dir "$RUNNER_TEMP" || {
-            echo '::error::无法取回预热锁文件，请重新运行完整工作流。'
-            exit 1
-          }
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: env -u NIXCACHE_SYSTEM nixcache artifact open inputs "$RUNNER_TEMP/input.enc" "$RUNNER_TEMP/input-id"
+      - name: 检出本轮私有提交
+        env:
+          PRIVATE_REPO_ACCESS_TOKEN: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
+        run: bash "$RUNNER_TEMP/public-ci/nix-cache/checkout.sh" || { echo '::error::无法检出指定的私有输入'; exit 1; }
       - name: 验证私有提交及锁文件
         env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           NIXCACHE_LOCK_KEY: ${{ secrets.NIXCACHE_LOCK_KEY }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$NIXCACHE_REVISION"
-          node "$RUNNER_TEMP/public-ci/nix-cache/lock-file.mjs" restore
+        run: bash "$RUNNER_TEMP/public-ci/nix-cache/private-run.sh" restore node "$RUNNER_TEMP/public-ci/nix-cache/lock-file.mjs" restore
 
       - name: Install Nix
         uses: cachix/install-nix-action@v32
@@ -166,36 +171,21 @@ jobs:
 
       - name: 启动 Runner 内的 GHCR 读取代理
         id: ghcr-proxy
-        uses: ZihanType/nixcache-oci/actions/proxy@v5.0.1
+        uses: ZihanType/nixcache-oci/actions/proxy@v6.0.0
         with:
           operation: start
           repo: ${{ env.NIXCACHE_REPO }}
           upstream: https://cache.nixos.org
 
-      - name: 编译前通过本地代理读取全局生产索引
-        # 使用 proxy Action 的固定回环端口。就绪探测只检查进程，刷新后可复用索引。
-        run: |
-          curl --fail --silent --show-error --request POST http://127.0.0.1:37515/_refresh || {
-            echo '::error::无法读取缓存索引。请检查 GHCR 权限和服务状态，新缓存请先手动运行 init-nix-cache。'
-            exit 1
-          }
-
       - name: 构建本平台全部配置
-        run: node "$RUNNER_TEMP/public-ci/nix-cache/build-systems.mjs" build
-
-      - name: 确认上传目标为私有 GHCR 包
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          visibility=$(gh api users/ZihanType/packages/container/public-nix-ci-private%2Fnix-cache --jq .visibility)
-          if [ "$visibility" != private ]; then
-            echo '::error::GHCR 包不是 private，停止上传。'
-            exit 1
-          fi
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: bash "$RUNNER_TEMP/public-ci/nix-cache/private-run.sh" build node "$RUNNER_TEMP/public-ci/nix-cache/build-systems.mjs" build
 
       # 每次运行生成一个独立的小产物，验证真实上传，确保已有闭包命中缓存时仍可验证真实上传。
       - name: 创建当前构建平台的缓存验证产物
         env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           NIXCACHE_PROBE_EXPR: |
             let
               flake = builtins.getFlake ("path:" + builtins.getEnv "GITHUB_WORKSPACE");
@@ -208,29 +198,37 @@ jobs:
               printf '%s %s\n' "$targetSystem" "$buildRun" > "$out"
             ''
         run: |
-          nix build --impure --expr "$NIXCACHE_PROBE_EXPR" --out-link ./result-nixcache-probe
-          printf 'NIXCACHE_PROBE_PATH=%s\n' "$(readlink ./result-nixcache-probe)" >> "$GITHUB_ENV"
+          bash "$RUNNER_TEMP/public-ci/nix-cache/private-run.sh" probe nix build --impure --expr "$NIXCACHE_PROBE_EXPR" --out-link ./result-nixcache-probe
 
       - name: 上传运行时及构建依赖并生成回执
-        uses: ZihanType/nixcache-oci/actions/capture@v5.0.1
+        uses: ZihanType/nixcache-oci/actions/capture@v6.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           system: ${{ env.NIXCACHE_SYSTEM }}
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          input-id: ${{ env.NIXCACHE_REVISION }}-${{ env.NIXCACHE_LOCK_HASH }}
+          input-id-file: ${{ runner.temp }}/input-id
           build-json: ${{ runner.temp }}/build.json
           capture-mode: build-closure
           # 仅带第三方签名的依赖通过官方验签和内容核对后免上传。
           check-official-cache: 'true'
-          probe: ${{ env.NIXCACHE_PROBE_PATH }}
+          probe: ./result-nixcache-probe
           metrics: 'true'
 
       - name: 停止 Runner 内的 GHCR 读取代理
         if: always() && steps.ghcr-proxy.outcome == 'success'
-        uses: ZihanType/nixcache-oci/actions/proxy@v5.0.1
+        uses: ZihanType/nixcache-oci/actions/proxy@v6.0.0
         with:
           operation: stop
+      - name: 保存加密构建诊断
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: diagnostic-${{ matrix.target.system }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/build-diagnostic.enc
+          retention-days: 7
+          if-no-files-found: ignore
 
   publish-index:
     timeout-minutes: 90
@@ -243,8 +241,6 @@ jobs:
       packages: write
     env:
       SYSTEMS: ${{ join(fromJSON(needs.validate-runtime.outputs.targets).*.system, ',') }}
-      NIXCACHE_REVISION: ${{ needs.validate-runtime.outputs.revision }}
-      NIXCACHE_LOCK_HASH: ${{ needs.validate-runtime.outputs.lock_hash }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -253,19 +249,31 @@ jobs:
       - name: 安装 Nix
         uses: cachix/install-nix-action@v32
 
+      - uses: ZihanType/nixcache-oci/actions/install@v6.0.0
+      - name: 取回本轮加密输入
+        uses: actions/download-artifact@v8
+        with:
+          name: nixcache-inputs
+          path: ${{ runner.temp }}
+      - name: 验证本轮输入来源
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: env -u NIXCACHE_SYSTEM nixcache artifact open inputs "$RUNNER_TEMP/input.enc" "$RUNNER_TEMP/input-id"
       - name: 统一发布生产索引
-        uses: ZihanType/nixcache-oci/actions/promote@v5.0.1
+        uses: ZihanType/nixcache-oci/actions/promote@v6.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
-          input-id: ${{ env.NIXCACHE_REVISION }}-${{ env.NIXCACHE_LOCK_HASH }}
+          input-id-file: ${{ runner.temp }}/input-id
           systems: ${{ env.SYSTEMS }}
           metrics: 'true'
 
       - name: 验证每个平台探针的远端下载及签名
-        uses: ZihanType/nixcache-oci/actions/verify@v5.0.1
+        uses: ZihanType/nixcache-oci/actions/verify@v6.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
           systems: ${{ env.SYSTEMS }}
 
@@ -275,9 +283,10 @@ jobs:
 
       - name: 完整验证各平台的全部运行时闭包
         if: vars.NIXCACHE_VERIFY_FULL_CLOSURE == 'true' || (github.event_name == 'workflow_dispatch' && inputs.verify_closures)
-        uses: ZihanType/nixcache-oci/actions/verify@v5.0.1
+        uses: ZihanType/nixcache-oci/actions/verify@v6.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
           systems: ${{ env.SYSTEMS }}
           full: 'true'
@@ -293,9 +302,9 @@ jobs:
       actions: read
     steps:
       - name: 在 Summary 汇总各次尝试的实际上传量
-        uses: ZihanType/nixcache-oci/actions/report@v5.0.1
+        uses: ZihanType/nixcache-oci/actions/report@v6.0.0
         continue-on-error: true
         with:
           kind: metrics
-          capture-step: 上传运行时及构建依赖并生成回执
-          publish-step: 统一发布生产索引
+          build-prefix: Build
+          publish-job: 发布并验证 OCI 缓存索引

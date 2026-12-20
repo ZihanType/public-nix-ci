@@ -22,6 +22,7 @@ concurrency:
 
 env:
   NIXCACHE_REPO: zihantype/public-nix-ci-private
+  NIXCACHE_REQUIRE_PRIVATE: 'true'
   NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
   NIXCACHE_NAR_DELIVERY: ${{ inputs.nar_delivery }}
   CF_SEND_TELEMETRY: 'false'
@@ -44,7 +45,7 @@ jobs:
         run: node --test tests/*.test.mjs tests/cloudflare-config.mjs
       - name: 获取并校验发行版 Worker 核心
         id: worker-core
-        uses: ZihanType/nixcache-oci/actions/worker@v5.0.1
+        uses: ZihanType/nixcache-oci/actions/worker@v6.0.0
         with:
           path: nix-cache
       - name: 复用已验证的 Worker 最终产物
@@ -100,7 +101,7 @@ jobs:
         with:
           name: nixcache-worker-package
           path: nix-cache/.cloudflare/output/v1
-      - uses: ZihanType/nixcache-oci/actions/install@v5.0.1
+      - uses: ZihanType/nixcache-oci/actions/install@v6.0.0
       - name: 部署前使用 Worker 的只读凭据验证目标和两端探针
         env:
           GH_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
@@ -114,12 +115,13 @@ jobs:
           ' "$config"
           REGISTRY_USERNAME=$(jq -er '.env.REGISTRY_USERNAME.value' "$config")
           export REGISTRY_USERNAME
-          visibility=$(gh api "users/$REGISTRY_USERNAME/packages/container/${NIXCACHE_REPO#*/}%2Fnix-cache" --jq .visibility)
-          test "$visibility" = private
           # 从全局索引挑选两端各一个不超过 64 KiB 的签名探针，不请求线上入口。
           for system in aarch64-darwin x86_64-linux; do
             nixcache probe --system "$system" --suffix=-nixcache-probe \
-              --max-bytes 65536 --output "$RUNNER_TEMP/$system.json"
+              --max-bytes 65536 --output "$RUNNER_TEMP/$system.json" >/dev/null 2>&1 || {
+                echo "::error::$system 私有缓存探针检查失败"
+                exit 1
+              }
           done
       - name: 确认读取网关的 workers.dev 子域名
         env:
@@ -163,20 +165,17 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
-      - name: 确认 GHCR 包仍为私有
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          visibility=$(gh api users/ZihanType/packages/container/public-nix-ci-private%2Fnix-cache --jq .visibility)
-          test "$visibility" = private
       - uses: cachix/install-nix-action@v32
-      - uses: ZihanType/nixcache-oci/actions/install@v5.0.1
+      - uses: ZihanType/nixcache-oci/actions/install@v6.0.0
       - name: 验证认证边界并下载真实缓存
         env:
           NIXCACHE_GHCR_READ_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
           NIXCACHE_CLIENT_AUTH: ${{ secrets.NIXCACHE_CLIENT_AUTH }}
           NIXCACHE_SYSTEM: ${{ matrix.system }}
         run: |
+          # 探针、客户端凭据和原始 Nix 错误不能进入公开日志。
+          trap 'echo "::error::$NIXCACHE_SYSTEM 下载或签名验证失败" >&3' ERR
+          exec 3>&1 >/dev/null 2>&1
           export NIXCACHE_NETRC_FILE="$RUNNER_TEMP/reader.netrc"
           export NIXCACHE_PROBE_FILE="$RUNNER_TEMP/reader-probe"
           trap 'rm -f "$NIXCACHE_NETRC_FILE"' EXIT

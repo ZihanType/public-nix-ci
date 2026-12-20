@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 
 const read = name => readFileSync(new URL('../../.github/workflows/' + name, import.meta.url), 'utf8');
@@ -27,7 +26,8 @@ test('切换 Worker 前须用线上只读令牌确认私有包和两端签名探
   assert.match(before, /\.env\.NIXCACHE_REPO\.value == \$repo/);
   assert.match(before, /\.env\.NIXCACHE_NAR_DELIVERY\.value == \$delivery/);
   assert.match(before, /nixcache probe[\s\S]*node ensure-subdomain\.mjs[\s\S]*umask 077/);
-  assert.match(before, /gh api .*\.visibility[\s\S]+test "\$visibility" = private/);
+  assert.match(workflow, /NIXCACHE_REQUIRE_PRIVATE: 'true'/);
+  assert.doesNotMatch(workflow, /packages\/container\//);
   assert.match(before, /for system in aarch64-darwin x86_64-linux; do[\s\S]+nixcache probe --system "\$system"[\s\S]+--max-bytes 65536/);
   assert.doesNotMatch(before, /continue-on-error|\|\| true/);
   assert.match(verify, /needs: deploy-worker[\s\S]+nix copy[\s\S]+nix store verify/);
@@ -48,10 +48,12 @@ test('初始化、构建、GC、统计共用固定排队锁，同次构建按发
   assert.doesNotMatch(build, /Avalon|work-ubuntu|for system in aarch64-darwin/);
   assert.equal(build.match(/nix flake update --flake/g)?.length, 1);
   assert.ok(build.indexOf('nix flake update --flake') < build.indexOf('build-systems.mjs plan'));
-  assert.match(build, /ref: .*needs.validate-runtime.outputs.revision/);
+  assert.match(build, /actions\/download-artifact@[\s\S]+nixcache artifact open inputs[\s\S]+checkout\.sh/);
+  assert.doesNotMatch(build, /commit_sha|source_run|NIXCACHE_REVISION|NIXCACHE_LOCK_HASH|NIXCACHE_PROBE_PATH|outputs\.lock_hash/);
+  assert.match(build, /build-nix-cache request=\$\{\{ github.event.client_payload.request_id \|\| github.run_id \}\}/);
   for (const workflow of [init,build,gc,report,read('deploy-nix-cache-worker.yml')]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v5.0.1'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v6.0.0'));
   }
   assert.ok(build.includes('nixcache-oci/actions/capture@') && build.includes('nixcache-oci/actions/promote@'));
   assert.equal(build.match(/public-key: .*env.NIXCACHE_PUBLIC_KEY/g)?.length,4);
@@ -66,6 +68,8 @@ test('初始化、构建、GC、统计共用固定排队锁，同次构建按发
   assert.match(gc, /retention-days: '3'/);
   assert.match(gc, /cron: '17 19 \* \* \*'/);
   assert.match(gc, /max-deletions: '1000'/);
+  assert.match(gc, /packages: write[\s\S]+actions\/gc@/);
+  assert.doesNotMatch(gc, /GH_TOKEN:|GITHUB_TOKEN:|github-token:/);
   assert.match(report, /cron: '17 20 \* \* \*'/);
   for (const workflow of [gc,report]) assert.match(workflow, /^  workflow_dispatch:/m);
   assert.doesNotMatch(report, /continue-on-error|collect-upload-metrics|needs:/);
@@ -80,8 +84,8 @@ test('只有手动初始化能创建私有缓存，独立汇总各次尝试的�
   assert.ok(init.split('\n').includes(repo));
   assert.match(init, /NIXCACHE_REQUIRE_PRIVATE: 'true'[\s\S]*packages: write/);
   assert.doesNotMatch(workflow, /secrets\.|checkout@|install-nix-action|capture-step:|publish-step:|gc-step:/);
-  const name = report.match(/^          prepare-step: (.+)$/m)?.[1];
-  assert.ok(name && init.includes('      - name: ' + name + '\n        uses: ZihanType/nixcache-oci/actions/init@'));
+  const name = report.match(/^          prepare-job: (.+)$/m)?.[1];
+  assert.ok(name && init.includes('    name: ' + name + '\n'));
   assert.match(init, /repo: \$\{\{ env.NIXCACHE_REPO \}\}\s+metrics: 'true'/);
   assert.match(report, /needs: init-cache\s+if: always\(\) && !cancelled\(\)[\s\S]+actions: read[\s\S]+actions\/report@[\s\S]+kind: metrics/);
   assert.doesNotMatch(report, /packages:/);
@@ -105,15 +109,15 @@ test('从本轮构建结果捕获运行时闭包和已实现的构建依赖', ()
   const findAction = action => steps.find(step => step.includes('uses: ZihanType/nixcache-oci/actions/' + action + '@'));
   const capture = findAction('capture'), promote = findAction('promote'), report = findAction('report');
   assert.ok(capture && promote && report);
-  for (const [step, key] of [[capture, 'capture-step'], [promote, 'publish-step']]) {
-    assert.match(step, /^          input-id: \$\{\{ env\.NIXCACHE_REVISION \}\}-\$\{\{ env\.NIXCACHE_LOCK_HASH \}\}$/m);
-    const name = step.match(/^name: (.+)$/m)?.[1];
-    assert.ok(name && report.split('\n').includes('          ' + key + ': ' + name));
+  for (const step of [capture, promote]) {
+    assert.match(step, /^          input-id-file: \$\{\{ runner\.temp \}\}\/input-id$/m);
+    assert.match(step, /artifact-key: .*secrets.NIXCACHE_ARTIFACT_KEY/);
   }
+  assert.match(report, /build-prefix: Build\s+publish-job: 发布并验证 OCI 缓存索引/);
   assert.match(capture, /^          build-json: \$\{\{ runner\.temp \}\}\/build\.json$/m);
   assert.match(capture, /^          capture-mode: build-closure$/m);
   assert.match(capture, /^          check-official-cache: 'true'$/m);
-  assert.match(capture, /^          probe: \$\{\{ env\.NIXCACHE_PROBE_PATH \}\}$/m);
+  assert.match(capture, /^          probe: \.\/result-nixcache-probe$/m);
 });
 
 test('安装代理工具前，Nix 不能请求尚未启动的回环缓存', async () => {
@@ -144,20 +148,18 @@ test('安装代理工具前，Nix 不能请求尚未启动的回环缓存', asyn
 test('私有任务仅在代理就绪后构建，失败时仍清理代理', () => {
   const build = read('build-nix-cache.yml');
   assert.match(build, /operation: start[\s\S]+build-systems\.mjs" build[\s\S]+if: always\(\) && steps.ghcr-proxy.outcome == 'success'[\s\S]+operation: stop/);
-  assert.match(build, /确认上传目标为私有[\s\S]*gh api .*\.visibility[\s\S]*exit 1[\s\S]*nixcache-oci\/actions\/capture@/);
+  assert.match(build, /NIXCACHE_REQUIRE_PRIVATE: 'true'/);
+  assert.doesNotMatch(build, /packages\/container|_refresh|37515/);
   assert.ok(build.includes('upstream: https://cache.nixos.org'));
 });
 
-test('编译前通过已启动的代理读取索引，无法读取时提示检查权限或初始化并停止', () => {
-  const workflow = read('build-nix-cache.yml');
-  const between = workflow.split('operation: start')[1].split('build-systems.mjs" build')[0];
-  const script = between.split('        run: |\n')[1].split('\n      - name:')[0];
-  for (const status of [0, 22]) {
-    // 用 curl 的 HTTP 失败退出码 22 模拟索引不可读，避免访问真实回环端口。
-    const result = spawnSync('bash', ['-e', '-c', 'curl() { echo "$*"; return ' + status + '; }\n' + script], { encoding: 'utf8' });
-    assert.match(result.stdout, /--fail .*--request POST http:\/\/127\.0\.0\.1:37515\/_refresh/);
-    assert.equal(result.status, status === 0 ? 0 : 1);
-    if (status) assert.match(result.stdout, /::error::.*权限.*init-nix-cache/);
-    else assert.doesNotMatch(result.stdout, /::error::/);
+test('只传递加密输入，每次重跑保留相同操作的来源', () => {
+  const build = read('build-nix-cache.yml');
+  assert.match(build, /nixcache artifact seal inputs[\s\S]+input\.enc[\s\S]+flake\.lock\.enc[\s\S]+retention-days: 1/);
+  assert.doesNotMatch(build, /GITHUB_ENV|\.outputs\.revision|repository: ZihanType\/nix-configs/);
+  assert.match(build, /private-run\.sh" build node/);
+  for (const file of ['gc-nix-cache.yml','report-nix-cache.yml']) {
+    assert.match(read(file), /artifact-key: .*secrets.NIXCACHE_ARTIFACT_KEY/);
+    assert.doesNotMatch(read(file), /packages\/container/);
   }
 });
