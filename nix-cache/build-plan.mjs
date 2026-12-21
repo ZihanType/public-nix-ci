@@ -6,12 +6,32 @@ const size = String.raw`(\d+(?:\.\d+)? (?:[KMGTPE]i)?B)`;
 const downloads = new RegExp(String.raw`^(?:this path|these (\d+) paths) will be fetched(?: \(${size} download, ${size} unpacked\))?:$`);
 const drv = /^\s+\/nix\/store\/[0-9abcdfghijklmnpqrsvwxyz]{32}-([a-zA-Z0-9][a-zA-Z0-9_.+-]*)\.drv$/;
 
+// 无版本的配置产物常含用户名、主机名或文件名，只输出预定义类别。
+// 先识别这些前缀，避免带数字的账户被误认为包版本。
+const generated = [
+  [/^unit-home-manager-/, 'Home Manager 用户服务'],
+  [/^profiles-per-user-/, '用户配置链接'],
+  [/^(?:unit-|systemd-)/, 'systemd 服务配置'],
+  [/^hm-/, 'Home Manager 配置文件'],
+  [/^(?:taps-|setup-homebrew)/, 'Homebrew 配置'],
+  [/^(?:etc-|etcFiles$)/, 'etc 配置'],
+];
+const stableNames = [
+  'nixos-system', 'darwin-system', 'system-manager', 'home-manager-generation',
+  'home-manager-path', 'home-manager-applications', 'home-manager-fonts', 'home-manager-files',
+  'activation-script', 'user-environment', 'services', 'etc',
+];
+
 function packageName(name, privateNames) {
-  for (const prefix of ['nixos-system', 'darwin-system', 'home-manager-generation', 'system-manager']) {
-    if (name.startsWith(prefix + '-')) return prefix;
+  for (const [pattern, label] of generated) {
+    if (pattern.test(name)) return label;
   }
+  const stable = stableNames.find(prefix => name === prefix || name.startsWith(prefix + '-'));
+  if (stable) return stable;
   if (privateNames.some(part => name.toLowerCase().includes(part)) ||
       /[0-9a-f]{32}|[0-9abcdfghijklmnpqrsvwxyz]{32}/i.test(name)) return null;
+  // 仅放行带版本的包，未知的无版本项按数量汇报。
+  if (!/-\d+(?:[._+-]|$)/.test(name) || /\.(?:service|conf|json|plist|sh|timer|target|socket)$/i.test(name)) return null;
   return name;
 }
 

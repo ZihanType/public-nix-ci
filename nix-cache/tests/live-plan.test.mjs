@@ -70,9 +70,9 @@ test('单项、仅下载和无需构建，失败时不把未知计划写成零',
   assert.match(lines.join('\n'), /构建 0 .*下载 1 /);
   const single = report();
   single.plan.line('this derivation will be built:');
-  single.plan.line(path('my-tool.drv'));
+  single.plan.line(path('my-tool-2.drv'));
   single.plan.finish(true);
-  assert.match(single.lines.join('\n'), /my-tool/);
+  assert.match(single.lines.join('\n'), /my-tool-2/);
   assert.match(single.lines.join('\n'), /构建 1 .*下载 0 /);
   const empty = report();
   empty.plan.finish(true);
@@ -80,4 +80,22 @@ test('单项、仅下载和无需构建，失败时不把未知计划写成零',
   const failed = report();
   failed.plan.finish(false);
   assert.doesNotMatch(failed.lines.join('\n'), /构建 0|下载 0|没有.*构建/);
+});
+
+test('生成项中未登记为实例的账户只显示类别，未知文件只计数', () => {
+  const {plan,lines} = report();
+  plan.line('these 7 derivations will be built:');
+  for (const name of [
+    'unit-home-manager-sensitive-123.service', 'profiles-per-user-sensitive-123-etc-link',
+    'hm-sensitive-123.json', 'sensitive.file', 'other-sensitive', 'darwin-system-sensitive-2026',
+    'python3.14-example-1.2.3',
+  ]) plan.line(path(name + '.drv'));
+  plan.finish(true);
+  const text = lines.join('\n');
+  assert.doesNotMatch(text, /sensitive/);
+  assert.match(text, /Home Manager 用户服务/);
+  assert.match(text, /用户配置链接/);
+  assert.match(text, /另有 2 项名称已隐藏/);
+  assert.match(text, /python3\.14-example-1\.2\.3/);
+  assert.match(text, /构建 7 项/);
 });
