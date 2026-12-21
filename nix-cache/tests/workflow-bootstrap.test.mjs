@@ -157,7 +157,8 @@ test('只传递加密输入，每次重跑保留相同操作的来源', () => {
   const build = read('build-nix-cache.yml');
   assert.match(build, /nixcache artifact seal inputs[\s\S]+input\.enc[\s\S]+flake\.lock\.enc[\s\S]+retention-days: 1/);
   assert.doesNotMatch(build, /GITHUB_ENV|\.outputs\.revision|repository: ZihanType\/nix-configs/);
-  assert.match(build, /private-run\.sh" build node/);
+  assert.match(build, /private-run\.sh" build node .*build-systems\.mjs" build --live 3>&1/);
+  assert.match(build, /private-run\.sh prewarm nix flake update[^\n]*\n +env -u NIXCACHE_ARTIFACT_KEY node .*input-changes\.mjs/);
   for (const file of ['gc-nix-cache.yml','report-nix-cache.yml']) {
     assert.match(read(file), /artifact-key: .*secrets.NIXCACHE_ARTIFACT_KEY/);
     assert.doesNotMatch(read(file), /packages\/container/);

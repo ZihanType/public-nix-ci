@@ -61,12 +61,14 @@ jobs:
             access-tokens = github.com=${{ github.token }}
       - name: 检查缓存读取路由与探针请求上限
         run: node --test nix-cache/tests/*.test.mjs
-      - name: 仅在预热时更新一次锁文件
+      - name: 预热时更新锁文件并列出输入变化
         if: env.NIXCACHE_PREWARM == 'true'
         working-directory: nix-configs
         env:
           NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
-        run: bash ../nix-cache/private-run.sh prewarm nix flake update --flake "path:."
+        run: |
+          bash ../nix-cache/private-run.sh prewarm nix flake update --flake "path:."
+          env -u NIXCACHE_ARTIFACT_KEY node ../nix-cache/input-changes.mjs
       - name: 从私有 flake 发现构建平台并核对 Runner 映射
         id: plan
         working-directory: nix-configs
@@ -177,10 +179,11 @@ jobs:
           repo: ${{ env.NIXCACHE_REPO }}
           upstream: https://cache.nixos.org
 
-      - name: 构建本平台全部配置
+      - name: 构建本平台全部配置并显示构建和下载计划
         env:
           NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
-        run: bash "$RUNNER_TEMP/public-ci/nix-cache/private-run.sh" build node "$RUNNER_TEMP/public-ci/nix-cache/build-systems.mjs" build
+        # 描述符 3 只接收构建脚本筛选后的计划，不公开原始 stdout、stderr 或探针计划。
+        run: bash "$RUNNER_TEMP/public-ci/nix-cache/private-run.sh" build node "$RUNNER_TEMP/public-ci/nix-cache/build-systems.mjs" build --live 3>&1
 
       # 每次运行生成一个独立的小产物，验证真实上传，确保已有闭包命中缓存时仍可验证真实上传。
       - name: 创建当前构建平台的缓存验证产物

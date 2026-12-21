@@ -1,9 +1,12 @@
 // ADR-0007：公共 CI 只根据系统平台选择 Runner，构建目标由私有 flake 提供。
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { appendFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
+import { buildPlan } from './build-plan.mjs';
 
 const runners = new Map([
   ['aarch64-darwin', 'macos-26'],
@@ -56,10 +59,23 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const managers = evaluate(`path:.#ci.builds.${system}`, 'builtins.mapAttrs (_: builtins.attrNames)');
     const targets = buildTargets(system, managers);
     console.log(`构建 ${system} 的 ${targets.length} 个配置`);
-    // 直接传递参数，不让实例名进入 shell、公开矩阵或 Node 的失败命令行。
-    const result = spawnSync('nix', ['build', '--keep-going', '--no-update-lock-file', '--json',
-      '--out-link', join(RUNNER_TEMP, 'result'), ...targets], { stdio: ['ignore', 'pipe', 'inherit'] });
-    if (result.status !== 0) throw new Error('平台构建失败，跳过该平台的上传');
-    writeFileSync(join(RUNNER_TEMP, 'build.json'), result.stdout);
+    // 工作流将描述符 3 接到网页日志。Nix 子进程只继承下面声明的三个标准流。
+    const plan = process.argv[3] === '--live'
+      ? buildPlan(Object.values(managers).flat(), line => writeSync(3, line + '\n'))
+      : null;
+    const child = spawn('nix', ['build', '--keep-going', '--no-update-lock-file', '--json',
+      '--out-link', join(RUNNER_TEMP, 'result'), ...targets], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const output = [];
+    child.stdout.on('data', chunk => output.push(chunk));
+    // 原始 stderr 仍由 private-run.sh 保护。按行读取计划，让等待构建时就能看到规模。
+    const log = createInterface({ input: child.stderr, crlfDelay: Infinity });
+    log.on('line', line => {
+      process.stderr.write(line + '\n');
+      plan?.line(line);
+    });
+    const [status] = await once(child, 'close');
+    plan?.finish(status === 0);
+    if (status !== 0) throw new Error('平台构建失败，跳过该平台的上传');
+    writeFileSync(join(RUNNER_TEMP, 'build.json'), Buffer.concat(output));
   } else throw new Error('需要指定 plan 或 build');
 }
