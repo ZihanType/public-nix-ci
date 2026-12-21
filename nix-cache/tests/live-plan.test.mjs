@@ -99,3 +99,16 @@ test('生成项中未登记为实例的账户只显示类别，未知文件只�
   assert.match(text, /python3\.14-example-1\.2\.3/);
   assert.match(text, /构建 7 项/);
 });
+
+test('两条 Homebrew 配置显示不同的用途，不输出软件源和账户后缀', () => {
+  const {plan,lines} = report();
+  plan.line('these 3 derivations will be built:');
+  for (const name of ['taps-sensitive', 'setup-homebrew', 'darwin-system-sensitive']) {
+    plan.line(path(name + '.drv'));
+  }
+  plan.line('these 696 paths will be fetched (2.0 GiB download, 11.1 GiB unpacked):');
+  assert.deepEqual(lines.filter(line => line.startsWith('[构建]')), [
+    '[构建] Homebrew 软件源（taps）', '[构建] Homebrew 安装配置（setup-homebrew）', '[构建] darwin-system',
+  ]);
+  assert.match(lines.at(-1), /构建 3 项，下载 696 条路径/);
+});

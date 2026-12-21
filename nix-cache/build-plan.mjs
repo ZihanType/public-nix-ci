@@ -13,7 +13,8 @@ const generated = [
   [/^profiles-per-user-/, '用户配置链接'],
   [/^(?:unit-|systemd-)/, 'systemd 服务配置'],
   [/^hm-/, 'Home Manager 配置文件'],
-  [/^(?:taps-|setup-homebrew)/, 'Homebrew 配置'],
+  [/^taps-/, 'Homebrew 软件源（taps）'],
+  [/^setup-homebrew(?:-|$)/, 'Homebrew 安装配置（setup-homebrew）'],
   [/^(?:etc-|etcFiles$)/, 'etc 配置'],
 ];
 const stableNames = [
