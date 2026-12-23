@@ -90,3 +90,7 @@ Rust/Wasm 核心根据全局索引定位 NAR，处理注册表认证、临时错
 Cloudflare API Token 或 GHCR PAT 到期前，更新对应 GitHub Secret 并重新部署；客户端无需持有这些管理或注册表令牌。轮换客户端口令时，同时更新 `NIXCACHE_CLIENT_AUTH`、重新部署，并更新客户端私有配置中的 netrc 凭据。
 
 关联需求与 CI 读取边界见 [README.md](./README.md)，关键取舍见 [ADR](./docs/adr/)。
+
+## 私有读取统计
+
+认证入口把请求类别、原始方法、私有或官方来源、处理结果、耗时和状态码写入部署账户的 Workers Analytics Engine 数据集 `nixcache_gateway`。无需客户端标识。临时直链只计签发，不能推定客户端已下载。写入失败保留缓存响应，不向客户端披露内部来源。在本机提供 `CLOUDFLARE_ACCOUNT_ID` 和具备 Account Analytics Read 权限的只读 `CLOUDFLARE_API_TOKEN`，运行 `nixcache report worker --days 30 --html worker.html`。使用 `--json` 获取按北京时间自然日汇总的估算值。查询凭据无需放入公共工作流。详见 [ADR-0017](docs/adr/0017-observe-private-gateway-with-analytics-engine.md)。

@@ -20,6 +20,25 @@ function privateResponse(body, status, extra = {}) {
 export function authenticatedWorker(Upstream) {
   return class extends Upstream {
     async fetch(request) {
+      const start = performance.now();
+      const result = await this.authorize(request);
+      const source = result.headers.get('X-NixCache-Source');
+      result.headers.delete('X-NixCache-Source');
+      // ADR-0017。数据点只有受限类别，不把请求内容、URL、凭据或路径传给统计服务。
+      const path = new URL(request.url).pathname;
+      const category = path.endsWith('.narinfo') ? 'metadata' : path.startsWith('/nar/') ? 'archive' : 'other';
+      const method = ['GET','HEAD'].includes(request.method) ? request.method : 'other';
+      const status = result.status;
+      const outcome = status === 307 ? 'redirect' : status === 404 ? 'miss' : status >= 400 ? 'error' : 'ok';
+      try {
+        this.env.CACHE_STATS?.writeDataPoint({
+          blobs: [category, method, ['private','official'].includes(source) ? source : 'unknown', outcome],
+          doubles: [performance.now() - start, status],
+        });
+      } catch { console.warn('网关统计写入失败'); }
+      return result;
+    }
+    async authorize(request) {
       const expected = this.env.NIXCACHE_CLIENT_AUTH;
       if (typeof expected !== 'string' || !expected.startsWith('Basic ') || !this.env.GITHUB_TOKEN) {
         return privateResponse('Cache credentials unavailable\n', 503);

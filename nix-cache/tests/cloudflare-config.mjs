@@ -26,6 +26,7 @@ for (const mode of [undefined, 'proxy', 'redirect', 'invalid']) {
       REGISTRY_USERNAME: { type: 'text', value: 'ZihanType' },
       NIXCACHE_NAR_DELIVERY: { type: 'text', value: mode ?? 'proxy' },
       NIXCACHE_UPSTREAM_CACHES: { type: 'text', value: 'https://cache.nixos.org' },
+      CACHE_STATS: { type: 'analytics-engine-dataset', name: 'nixcache_gateway' },
       GITHUB_TOKEN: { type: 'secret' },
       NIXCACHE_CLIENT_AUTH: { type: 'secret' },
     });

@@ -77,3 +77,23 @@ test('HEAD 不读取上游 NAR 正文并主动释放原生流', async () => {
   assert.equal(response.body, null);
   assert.equal(cancelled, true);
 });
+test('匿名网关计量只记录固定字段，写入故障不影响私有读取',async()=>{
+  const points=[];
+  class Upstream {
+    constructor() {
+      this.env = {NIXCACHE_CLIENT_AUTH:credential,GITHUB_TOKEN:'registry-secret',
+        CACHE_STATS:{writeDataPoint:p=>points.push(p)}};
+    }
+    async fetch() { return new Response('ok',{headers:{'X-NixCache-Source':'private'}}); }
+  }
+  const worker=new (authenticatedWorker(Upstream))();
+  const request=()=>new Request('https://example.org/private-path.narinfo?private-value',
+    {headers:{Authorization:credential},method:'HEAD'});
+  const result=await worker.fetch(request());
+  assert.equal(result.headers.has('X-NixCache-Source'),false);
+  assert.deepEqual(points[0].blobs,['metadata','HEAD','private','ok']);
+  assert.equal(points[0].doubles[1],200);
+  assert.doesNotMatch(JSON.stringify(points),/private-path|private-value|registry-secret|Basic/);
+  worker.env.CACHE_STATS.writeDataPoint=()=>{ throw new Error('offline'); };
+  assert.equal((await worker.fetch(request())).status,200);
+});
