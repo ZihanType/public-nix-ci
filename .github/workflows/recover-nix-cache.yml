@@ -1,0 +1,35 @@
+name: 恢复未分配 Runner 的缓存构建
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: 公共构建运行编号
+        required: true
+        type: string
+      attempt:
+        description: 需要恢复的尝试次数
+        required: true
+        type: string
+
+# 不能占用原构建的互斥组，否则会阻塞重跑。
+concurrency:
+  group: recover-cache-${{ inputs.run }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: write
+  checks: read
+jobs:
+  recover:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.run }}
+          BUILD_ATTEMPT: ${{ inputs.attempt }}
+        run: node nix-cache/recovery.mjs recover
