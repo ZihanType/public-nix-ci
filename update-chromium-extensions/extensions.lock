@@ -16,9 +16,9 @@
   {
     "name": "uBlock Origin",
     "id": "ccnjcdhodlnppgfcglhmpgfancbdhojh",
-    "version": "1.78.0",
-    "url": "https://github.com/ZihanType/public-nix-ci/releases/download/extension-ccnjcdhodlnppgfcglhmpgfancbdhojh-v1.78.0/ccnjcdhodlnppgfcglhmpgfancbdhojh-1.78.0.crx",
-    "sha256": "sha256-VW0JOEK5G5ANA/xn+71bB0JBUfeHcu1VrLlKVsccxZk="
+    "version": "1.78.2",
+    "url": "https://github.com/ZihanType/public-nix-ci/releases/download/extension-ccnjcdhodlnppgfcglhmpgfancbdhojh-v1.78.2/ccnjcdhodlnppgfcglhmpgfancbdhojh-1.78.2.crx",
+    "sha256": "sha256-gpUdU4hFQsCwNB2Y+Lp4X0eU7UHP5oFdPFiPzJ+/xhs="
   },
   {
     "name": "User-Agent Switcher for Chrome",
