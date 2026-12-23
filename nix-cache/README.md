@@ -254,7 +254,7 @@ macOS 系统构建固定使用 `macos-26`，目标为 `aarch64-darwin`。Runner 
 
 ## 本地查看统计
 
-使用已登录 GitHub 的 `gh` 和本地附件密钥，在本机运行 `nixcache report overview --days 30 --html cache.html`。单文件页面可离线查看。使用 `uploads`、`reuse`、`retention` 或 `worker` 单独查询，追加 `--json` 导出汇总。网关数据需要[只读查询配置](WORKER.md)。
+使用已登录 GitHub 的 `gh` 和本地附件密钥，在本机运行 `nixcache report overview --days 30 --html cache.html`。单文件页面可离线查看。使用 `uploads`、`reuse`、`retention` 或 `worker` 单独查询，追加 `--json` 导出汇总。本地使用 `nixcache` v7.1.0 及以上版本时，`worker` 和 `overview` 可[复用 Cloudflare CLI 的登录](WORKER.md#私有读取统计)。
 
 按北京时间自然日、平台和常规构建或预热分别累计路径数与 NAR 字节。私有覆盖率使用捕获集合，实际复用率排除构建前已有路径及探针。来源不明单列，缺失数据会告警。收集至少 14 个完整观测日后，按[路径用途回放](docs/adr/0016-measure-reuse-before-changing-retention.md)比较运行时 3 或 7 天、构建依赖 1 或 3 天、探针固定 3 天的四种组合。生产继续统一保留 3 天。
 

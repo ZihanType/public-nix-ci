@@ -93,4 +93,15 @@ Cloudflare API Token 或 GHCR PAT 到期前，更新对应 GitHub Secret 并重�
 
 ## 私有读取统计
 
-认证入口把请求类别、原始方法、私有或官方来源、处理结果、耗时和状态码写入部署账户的 Workers Analytics Engine 数据集 `nixcache_gateway`。无需客户端标识。临时直链只计签发，不能推定客户端已下载。写入失败保留缓存响应，不向客户端披露内部来源。在本机提供 `CLOUDFLARE_ACCOUNT_ID` 和具备 Account Analytics Read 权限的只读 `CLOUDFLARE_API_TOKEN`，运行 `nixcache report worker --days 30 --html worker.html`。使用 `--json` 获取按北京时间自然日汇总的估算值。查询凭据无需放入公共工作流。详见 [ADR-0017](docs/adr/0017-observe-private-gateway-with-analytics-engine.md)。
+认证入口把请求类别、原始方法、私有或官方来源、处理结果、耗时和状态码写入部署账户的 Workers Analytics Engine 数据集 `nixcache_gateway`。无需客户端标识。临时直链只计签发，不能推定客户端已下载。写入失败保留缓存响应，不向客户端披露内部来源。详见 [ADR-0017](docs/adr/0017-observe-private-gateway-with-analytics-engine.md)。
+
+本地使用 [`nixcache` v7.1.0](https://github.com/ZihanType/nixcache-oci/releases/tag/v7.1.0) 和支持 `cf analytics-engine sql query` 的 [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/)。首次使用时运行 `cf auth login`，已登录时可直接查询。查询身份需要部署账户的 Account Analytics Read 权限。
+
+```fish
+nixcache report worker --days 30 --html worker.html
+nixcache report worker --days 7 --json
+```
+
+报告按北京时间自然日汇总采样估算值。多账户无法自动选择时设置 `CLOUDFLARE_ACCOUNT_ID`。可用 `CLOUDFLARE_AUTH_PROFILE` 选择登录配置，显式导出的 `CLOUDFLARE_API_TOKEN` 优先。查询在临时目录运行，忽略当前项目的 `.env` 和 Cloudflare 配置。查询凭据无需放入公共工作流。
+
+没有观测记录时，JSON 中的 `worker` 为空数组。查询失败时为 `null`，`issues` 给出排查提示。此时 `report worker` 以非零状态退出并保留已有 HTML，`report overview` 仍生成包含其他可用统计的报告。
