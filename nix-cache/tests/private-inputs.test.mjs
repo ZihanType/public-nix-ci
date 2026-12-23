@@ -93,19 +93,27 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
   const summary = join(cwd, 'summary');
   const resume = join(cwd, 'resume');
   const scriptFile = (name, body) => writeFileSync(join(cwd, name), '#!/bin/bash\nset -eu\n' + body, {mode:0o700});
-  Object.assign(env, {PATH: cwd + ':' + env.PATH, NIXCACHE_SYSTEM: 'x86_64-linux', GITHUB_STEP_SUMMARY: summary});
+  Object.assign(env, {PATH: cwd + ':' + env.PATH, NIXCACHE_SYSTEM: 'x86_64-linux', NIXCACHE_OBSERVE: 'true', GITHUB_STEP_SUMMARY: summary});
   scriptFile('nixcache', 'test "$2" = check-key');
   scriptFile('nix', `
     if [[ "$1" == eval ]]; then
       echo '{"nixos":["private-host"]}'
       exit 0
     fi
+    if [[ "$1" == path-info ]]; then
+      test "$2" = --all
+      echo '/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-local'
+      exit 0
+    fi
     test "$1" = build
+    test "$2" = --log-format && test "$3" = internal-json
     test -z "\${NIXCACHE_ARTIFACT_KEY:-}" && test -z "\${GITHUB_STEP_SUMMARY:-}"
-    echo 'this derivation will be built:' >&2
-    echo '  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-2.12.drv' >&2
-    echo 'these 3 paths will be fetched (4.1 MiB download, 15.3 MiB unpacked):' >&2
-    echo 'private diagnostic' >&2
+    echo '@nix {"action":"msg","msg":"this derivation will be built:"}' >&2
+    echo '@nix {"action":"msg","msg":"  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-2.12.drv"}' >&2
+    echo '@nix {"action":"msg","msg":"these 3 paths will be fetched (4.1 MiB download, 15.3 MiB unpacked):"}' >&2
+    echo '@nix {"action":"start","type":100,"id":42,"fields":["/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-private","http://127.0.0.1:37515","local"]}' >&2
+    echo '@nix {"action":"stop","id":42}' >&2
+    echo '@nix {"action":"msg","msg":"private diagnostic"}' >&2
     # 只有父进程看到实时计划后才会放行，构建完成后批量打印会触发超时。
     for attempt in {1..100}; do
       if [[ -f "$RUNNER_TEMP/resume" ]]; then
@@ -130,4 +138,8 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
   assert.doesNotMatch(web + other, /private|diagnostic|\/nix\/store|result/);
   assert.equal(existsSync(summary), false);
   assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'build.json'))), [{private:'result'}]);
+  assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'reuse-evidence.json'))), {
+    before: ['/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-local'],
+    copies: {'/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-private':'proxy'},
+  });
 });

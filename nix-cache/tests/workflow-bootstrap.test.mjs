@@ -53,10 +53,10 @@ test('初始化、构建、GC、统计共用固定排队锁，同次构建按发
   assert.match(build, /build-nix-cache request=\$\{\{ github.event.client_payload.request_id \|\| github.run_id \}\}/);
   for (const workflow of [init,build,gc,report,read('deploy-nix-cache-worker.yml')]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v6.0.2'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v7.0.0'));
   }
   assert.ok(build.includes('nixcache-oci/actions/capture@') && build.includes('nixcache-oci/actions/promote@'));
-  assert.equal(build.match(/public-key: .*env.NIXCACHE_PUBLIC_KEY/g)?.length,4);
+  assert.equal(build.match(/public-key: .*env.NIXCACHE_PUBLIC_KEY/g)?.length,3);
   assert.doesNotMatch(build, /track-uploads:/);
   assert.doesNotMatch(build, /prepare-cache|prepare-step|--prepare-private|nixcache-oci\/actions\/init@|nixcache init\b/);
   assert.match(build, /^  build-cache:\n    needs: validate-runtime$/m);
@@ -110,10 +110,14 @@ test('从本轮构建结果捕获运行时闭包和已实现的构建依赖', ()
   const capture = findAction('capture'), promote = findAction('promote'), report = findAction('report');
   assert.ok(capture && promote && report);
   for (const step of [capture, promote]) {
-    assert.match(step, /^          input-id-file: \$\{\{ runner\.temp \}\}\/input-id$/m);
     assert.match(step, /artifact-key: .*secrets.NIXCACHE_ARTIFACT_KEY/);
   }
-  assert.match(report, /build-prefix: Build\s+publish-job: 发布并验证 OCI 缓存索引/);
+  assert.match(capture, /input-id-file: .*runner.temp/);
+  assert.match(promote, /publish-job: 发布 OCI 缓存索引/);
+  assert.match(report, /build-prefix: Build\s+publish-job: 发布 OCI 缓存索引/);
+  const verify = workflow.split('  verify-publication:')[1].split('  report-uploads:')[0];
+  assert.match(verify,/packages: read[\s\S]+actions\/verify@/);
+  assert.doesNotMatch(verify,/packages: write|actions\/promote|nixcache-inputs/);
   assert.match(capture, /^          build-json: \$\{\{ runner\.temp \}\}\/build\.json$/m);
   assert.match(capture, /^          capture-mode: build-closure$/m);
   assert.match(capture, /^          check-official-cache: 'true'$/m);

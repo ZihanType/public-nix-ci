@@ -6,6 +6,7 @@ import { appendFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
+import { reuseEvidence } from './reuse-evidence.mjs';
 import { buildPlan } from './build-plan.mjs';
 
 const runners = new Map([
@@ -63,7 +64,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const plan = process.argv[3] === '--live'
       ? buildPlan(Object.values(managers).flat(), line => writeSync(3, line + '\n'))
       : null;
-    const child = spawn('nix', ['build', '--keep-going', '--no-update-lock-file', '--json',
+    const evidence = process.env.NIXCACHE_OBSERVE === 'true' ? reuseEvidence(RUNNER_TEMP) : null;
+    const child = spawn('nix', ['build', ...(evidence ? ['--log-format', 'internal-json'] : []), '--keep-going', '--no-update-lock-file', '--json',
       '--out-link', join(RUNNER_TEMP, 'result'), ...targets], { stdio: ['ignore', 'pipe', 'pipe'] });
     const output = [];
     child.stdout.on('data', chunk => output.push(chunk));
@@ -71,11 +73,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const log = createInterface({ input: child.stderr, crlfDelay: Infinity });
     log.on('line', line => {
       process.stderr.write(line + '\n');
-      plan?.line(line);
+      if (evidence) evidence.line(line, message=>plan?.line(message));
+      else plan?.line(line);
     });
     const [status] = await once(child, 'close');
     plan?.finish(status === 0);
     if (status !== 0) throw new Error('平台构建失败，跳过该平台的上传');
+    evidence?.finish();
     writeFileSync(join(RUNNER_TEMP, 'build.json'), Buffer.concat(output));
   } else throw new Error('需要指定 plan 或 build');
 }

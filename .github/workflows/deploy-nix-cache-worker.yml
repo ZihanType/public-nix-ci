@@ -45,7 +45,7 @@ jobs:
         run: node --test tests/*.test.mjs tests/cloudflare-config.mjs
       - name: 获取并校验发行版 Worker 核心
         id: worker-core
-        uses: ZihanType/nixcache-oci/actions/worker@v6.0.2
+        uses: ZihanType/nixcache-oci/actions/worker@v7.0.0
         with:
           path: nix-cache
       - name: 复用已验证的 Worker 最终产物
@@ -101,7 +101,7 @@ jobs:
         with:
           name: nixcache-worker-package
           path: nix-cache/.cloudflare/output/v1
-      - uses: ZihanType/nixcache-oci/actions/install@v6.0.2
+      - uses: ZihanType/nixcache-oci/actions/install@v7.0.0
       - name: 部署前使用 Worker 的只读凭据验证目标和两端探针
         env:
           GH_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
@@ -166,7 +166,7 @@ jobs:
         with:
           node-version: '26'
       - uses: cachix/install-nix-action@v32
-      - uses: ZihanType/nixcache-oci/actions/install@v6.0.2
+      - uses: ZihanType/nixcache-oci/actions/install@v7.0.0
       - name: 验证认证边界并下载真实缓存
         env:
           NIXCACHE_GHCR_READ_TOKEN: ${{ secrets.NIXCACHE_GHCR_READ_TOKEN }}
