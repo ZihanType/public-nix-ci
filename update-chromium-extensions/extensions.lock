@@ -86,9 +86,9 @@
   {
     "name": "Global Speed - Video Speed Control",
     "id": "jpbjcnkcffbooppibceonlgknpkniiff",
-    "version": "3.4.125",
-    "url": "https://github.com/ZihanType/public-nix-ci/releases/download/extension-jpbjcnkcffbooppibceonlgknpkniiff-v3.4.125/jpbjcnkcffbooppibceonlgknpkniiff-3.4.125.crx",
-    "sha256": "sha256-LL0Ny5bKOK6AVhk4Xnnc8NPoIAJ7UrxGiamOcU8gPaQ="
+    "version": "3.4.126",
+    "url": "https://github.com/ZihanType/public-nix-ci/releases/download/extension-jpbjcnkcffbooppibceonlgknpkniiff-v3.4.126/jpbjcnkcffbooppibceonlgknpkniiff-3.4.126.crx",
+    "sha256": "sha256-q9JmDyluxPeJftoWCsjw6cyUWzaxxfwXaielXk5NFdk="
   },
   {
     "name": "Decentraleyes",
