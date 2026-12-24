@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import http.client
-from itertools import count
-from pathlib import Path
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from itertools import count
+from pathlib import Path
 
+from .dns import SNIPASTE_HOSTS, SnipasteDNSHandler
 
 # 每次读取 1 MiB，安装包最多接受 2 GiB；这些是本任务的流式处理边界。
 CHUNK_SIZE = 1024 * 1024
@@ -43,16 +44,21 @@ def download(
     expected_name: str | None = None,
     expected_sha1: str | None = None,
 ) -> str:
-    if urllib.parse.urlsplit(url).scheme != "https":
+    source = urllib.parse.urlsplit(url)
+    if source.scheme != "https":
         raise ValueError("下载地址必须使用 HTTPS")
     request_headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
     request_headers.update(headers or {})
-    opener = urllib.request.build_opener(HTTPSRedirectHandler())
     retry_delay = INITIAL_RETRY_DELAY
     for attempt in count(1):
         try:
             started = last_report = time.monotonic()
             print(f"下载 {destination.name}，第 {attempt} 次尝试", flush=True)
+            # Runner 连续解析失败或同一节点反复截断时，交替使用系统和备用解析。
+            handlers: list[urllib.request.BaseHandler] = [HTTPSRedirectHandler()]
+            if source.hostname in SNIPASTE_HOSTS and attempt % 2 == 0:
+                handlers.append(SnipasteDNSHandler())
+            opener = urllib.request.build_opener(*handlers)
             request = urllib.request.Request(url, headers=request_headers)
             with opener.open(request, timeout=60) as response, destination.open("wb") as out:
                 if response.status != 200:

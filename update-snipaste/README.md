@@ -30,6 +30,8 @@ macOS 镜像保留官方 Universal 原包，本次索引只提供 aarch64-darwin
 
 为满足下载不成功就继续尝试的需求，连接失败、超时、所有 HTTP 错误（含 404、429、5xx）、传输中断、空文件和下载截断均不限次数重试，每次重新完整下载。失败后依次等待 1、2、4、8……秒，最长等待 60 秒，此后保持该间隔；日志记录失败原因和下次重试的等待时间。该策略覆盖官网版本 JSON、SHA-1 清单、官方安装包及已有 GitHub Release 资产的下载回读。文件超大小、内容校验不符等仍终止，GitHub API 请求与 Git 索引推送维持原有重试策略；人工取消也会结束运行。
 
+为应对 Actions 上连续出现的域名解析失败和安装包截断，官网下载首次使用系统 DNS，之后在 [Google Public DNS 的 HTTPS 接口](https://developers.google.com/speed/public-dns/docs/doh/json)和系统 DNS 之间交替重试。备用解析只查询 `www.snipaste.com`、`dl.snipaste.com` 和 `download.snipaste.com` 的公网 IPv4 地址，HTTPS 仍使用原域名校验证书。不会修改系统 DNS 设置，也不改变 GitHub 资产的下载方式。
+
 ## 镜像修订
 
 - 每个系统独立维护版本和镜像修订，允许 macOS 与 Linux 版本不同。
