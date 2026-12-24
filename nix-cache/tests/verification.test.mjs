@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { evidence, selectVerification } from '../verification.mjs';
+
+const now = Date.parse('2026-12-24T16:40:00Z'); // 北京时间 25 日 00:40
+const day = 86400000;
+const job = (ago, overrides = {}) => ({
+  name:'按原始快照验收缓存 · full', conclusion:'success',
+  started_at:new Date(now - ago - 300000).toISOString(),
+  completed_at:new Date(now - ago).toISOString(), ...overrides
+});
+const run = (jobs, event='schedule') => ({
+  jobs, event, head_branch:'main', path:'.github/workflows/build-nix-cache.yml'
+});
+const choose = (history, options={}) => selectVerification({
+  now, created:now-7*day, event:'schedule', requested:'auto', history, ...options
+});
+
+test('切换前的成功、轻量任务和旧包记录都不能解除首次完整验收', () => {
+  assert.equal(choose([]),'rollout');
+  assert.equal(choose([run([job(10,{name:'按原始快照验收缓存'}),job(0,{name:'按原始快照验收缓存 · light'})])]),'rollout');
+  assert.equal(choose([run([job(0,{conclusion:'failure'}),job(day)])],{created:now-day/2}),'rollout');
+  assert.equal(choose([run([job(0)],'workflow_dispatch')],{event:'repository_dispatch'}),'regular');
+  assert.equal(choose([run([job(day)])],{requested:'full',event:'workflow_dispatch'}),'manual');
+});
+
+test('只计算 main 指定工作流的定时完整验收，按成功完成时刻跨日，覆盖重跑', () => {
+  const previous = run([job(day)]);
+  const failed = run([job(60000,{conclusion:'failure'})]);
+  assert.equal(choose([failed,previous]),'daily');
+  assert.equal(choose([previous,run([job(0)],'workflow_dispatch')]),'daily');
+  assert.equal(choose([previous,{...run([job(0)]),head_branch:'dev'}]),'daily');
+  assert.equal(choose([previous,{...run([job(0)]),path:'other'}]),'daily');
+  assert.equal(choose([previous,run([job(40*60000+1)])]),'daily');
+  assert.equal(choose([previous,failed,run([job(40*60000)])]),'covered');
+  assert.equal(choose([run([job(2*day)])]),'catchup');
+  assert.equal(choose([run([job(day)])],{event:'workflow_dispatch'}),'regular');
+});
+
+test('查询失败保守地选择完整，不能覆盖强制手动选择', () => {
+  assert.equal(choose(null),'history');
+  assert.equal(choose([],{created:NaN}),'history');
+  assert.equal(choose(null,{event:'workflow_dispatch',requested:'full'}),'manual');
+});
+
+test('只读包创建时间和不同尝试的任务，跳过本次运行，命中即停止', async () => {
+  const env = {NIXCACHE_REPO:'owner/cache',GITHUB_REPOSITORY:'owner/public',GITHUB_RUN_ID:'5',GITHUB_EVENT_NAME:'schedule'};
+  const requests = [];
+  const fixture = path => {
+    requests.push(path);
+    if (path.startsWith('users/')) return {name:'cache/nix-cache',visibility:'private',created_at:new Date(now-day).toISOString()};
+    if (path.includes('workflows/')) return {workflow_runs:[5,4,3].map(id=>({
+      ...run([]),id,status:'completed',updated_at:new Date(now).toISOString()
+    }))};
+    assert.match(path,/runs\/4\/jobs\?filter=all/);
+    return path.endsWith('page=1') ? {jobs:Array(100).fill(job(0,{conclusion:'failure'}))} : {jobs:[job(0)]};
+  };
+  const result = await evidence(env,now,fixture);
+  assert.equal(choose(result.history, {created:result.created}),'covered');
+  assert.equal(requests.length,4);
+  assert.equal(requests[0],'users/owner/packages/container/cache%2Fnix-cache');
+  await assert.rejects(evidence(env,now,()=>({name:'other',visibility:'private'})));
+});
+
+test('历史读取按最近更新时间分批，失败重跑记录优先于较早创建的运行', async () => {
+  const env = {NIXCACHE_REPO:'owner/cache',GITHUB_REPOSITORY:'owner/public',GITHUB_RUN_ID:'9',GITHUB_EVENT_NAME:'schedule'};
+  const jobs = [];
+  const result = await evidence(env,now,async path=>{
+    if (path.startsWith('users/')) return {name:'cache/nix-cache',visibility:'private',created_at:new Date(now-7*day).toISOString()};
+    if (path.includes('workflows/')) return {workflow_runs:[1,2,3,4,5,6].map(id=>({
+      ...run([]),id,status:'completed',updated_at:new Date(now-(6-id)*1000).toISOString()
+    }))};
+    const id = Number(path.split('/runs/')[1].split('/')[0]);
+    jobs.push(id);
+    return {jobs:[id === 4 ? job(3000) : job(1000,{conclusion:'failure'})]};
+  });
+  assert.deepEqual(jobs,[6,5,4,3,2]);
+  assert.equal(choose(result.history,{created:result.created}),'covered');
+});

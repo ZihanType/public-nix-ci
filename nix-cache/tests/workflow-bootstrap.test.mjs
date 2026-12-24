@@ -53,7 +53,7 @@ test('初始化、构建、GC、统计共用固定排队锁，同次构建按发
   assert.match(build, /build-nix-cache request=\$\{\{ github.event.client_payload.request_id \|\| github.run_id \}\}/);
   for (const workflow of [init,build,gc,report,read('deploy-nix-cache-worker.yml')]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v7.0.0'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v7.2.0'));
   }
   assert.ok(build.includes('nixcache-oci/actions/capture@') && build.includes('nixcache-oci/actions/promote@'));
   assert.equal(build.match(/public-key: .*env.NIXCACHE_PUBLIC_KEY/g)?.length,3);
@@ -117,6 +117,11 @@ test('从本轮构建结果捕获运行时闭包和已实现的构建依赖', ()
   assert.match(report, /build-prefix: Build\s+publish-job: 发布 OCI 缓存索引/);
   const verify = workflow.split('  verify-publication:')[1].split('  report-uploads:')[0];
   assert.match(verify,/packages: read[\s\S]+actions\/verify@/);
+  assert.match(workflow, /verification:[\s\S]*default: auto\s+options: \[auto, full\]/);
+  assert.match(workflow, /node nix-cache\/verification\.mjs[\s\S]*verification-reason: .*steps\.policy\.outputs\.reason/);
+  assert.match(workflow, /verification: .*steps\.publish\.outputs\.verification/);
+  assert.match(verify, /按原始快照验收缓存 · .*needs\.publish-index\.outputs\.verification/);
+  assert.doesNotMatch(verify, /sudo rm|inputs\.verification|verification\.mjs/);
   assert.doesNotMatch(verify,/packages: write|actions\/promote|nixcache-inputs/);
   assert.match(capture, /^          build-json: \$\{\{ runner\.temp \}\}\/build\.json$/m);
   assert.match(capture, /^          capture-mode: build-closure$/m);

@@ -1,0 +1,94 @@
+// ADR-0018。发布前选择验收级别，重跑时以加密发布计划为准。
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { appendFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+const workflow = 'build-nix-cache.yml';
+const day = ms => Math.floor((ms + 8 * 3600_000) / 86400_000);
+const relevant = run => run.head_branch === 'main' &&
+  run.path === '.github/workflows/' + workflow &&
+  ['schedule','workflow_dispatch','repository_dispatch'].includes(run.event);
+
+export function selectVerification({ now, created, event, requested, history }) {
+  if (event === 'workflow_dispatch' && requested === 'full') return 'manual';
+  if (!history || !Number.isFinite(created) || created > now) return 'history';
+  let enabled = false;
+  const covered = new Set();
+  for (const run of history.filter(relevant)) {
+    for (const job of run.jobs) {
+      if (job.name !== '按原始快照验收缓存 · full' || job.conclusion !== 'success') continue;
+      const start = Date.parse(job.started_at), end = Date.parse(job.completed_at);
+      if (!(start >= created && end >= start && end <= now)) continue;
+      enabled = true;
+      if (run.event === 'schedule') covered.add(day(end));
+    }
+  }
+  if (!enabled) return 'rollout';
+  if (event !== 'schedule') return 'regular';
+  if (covered.has(day(now))) return 'covered';
+  return covered.has(day(now)-1) ? 'daily' : 'catchup';
+}
+
+const run = promisify(execFile);
+async function api(path) {
+  // 只读，禁止将包或任务的原始响应写入公开日志。
+  const { stdout } = await run('gh', ['api',path], {timeout:15000,maxBuffer:8*1024*1024});
+  return JSON.parse(stdout);
+}
+
+export async function evidence(env, now, read=api) {
+  const [owner, repo] = env.NIXCACHE_REPO.split('/');
+  // 当前缓存属于用户账户。原名重建后旧包的验收不得解除首次完整验收。
+  const name = repo + '/nix-cache';
+  const base = 'repos/' + env.GITHUB_REPOSITORY + '/actions/';
+  const [pkg, { workflow_runs:runs }] = await Promise.all([
+    read('users/' + owner + '/packages/container/' + encodeURIComponent(name)),
+    read(base + 'workflows/' + workflow + '/runs?branch=main&per_page=100')
+  ]);
+  if (pkg.name !== name || pkg.visibility !== 'private') throw Error('无法核对缓存包');
+  const created = Date.parse(pkg.created_at);
+  const candidates = runs.filter(run => relevant(run) && String(run.id) !== env.GITHUB_RUN_ID &&
+    run.status === 'completed' && Date.parse(run.updated_at) >= created)
+    .sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at));
+  async function withJobs(run) {
+    const jobs = [];
+    for (let page=1; ; page++) {
+      const batch = await read(base + 'runs/' + run.id + '/jobs?filter=all&per_page=100&page=' + page);
+      jobs.push(...batch.jobs);
+      if (batch.jobs.length < 100) break;
+    }
+    return {...run,jobs};
+  }
+  const history = [];
+  // 先查最近一轮，命中即返回。其余分批读取，限制并发，覆盖跨日重试。
+  const batchSize = 4;
+  for (let i=0; i<candidates.length;) {
+    const size = i === 0 ? 1 : batchSize;
+    history.push(...await Promise.all(candidates.slice(i,i+size).map(withJobs)));
+    i += size;
+    const choice = selectVerification({now,created,event:env.GITHUB_EVENT_NAME,history});
+    if (choice === 'regular' || choice === 'covered') break;
+    const next = candidates[i];
+    if (!next) break;
+    const nextDay = day(Date.parse(next.updated_at));
+    if (choice === 'daily' && nextDay < day(now)) break;
+    if (choice === 'catchup' && nextDay < day(now)-1) break;
+    // 切换前的历史任务没有级别。超过当天、前一天及重试窗口后保守执行完整验收。
+    if (nextDay < day(now)-2) break;
+  }
+  return { history, created };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const env = process.env;
+  const now = Date.now(), event = env.GITHUB_EVENT_NAME, requested = env.REQUESTED_VERIFICATION || 'auto';
+  if (!['auto','full'].includes(requested)) throw Error('无效验收选项');
+  let result = {history:null};
+  if (requested !== 'full') {
+    try { result = await evidence(env, now); }
+    catch { console.log('::warning::无法核对完整验收历史，本次要求完整验收。'); }
+  }
+  const reason = selectVerification({now,event,requested,...result});
+  appendFileSync(env.GITHUB_OUTPUT, 'reason=' + reason + '\n');
+}
