@@ -47,6 +47,19 @@ function evaluate(path, expression) {
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }));
 }
 
+function privateNames(managers) {
+  try {
+    // 只在构建机内读取账户和实例标识，绝不写入矩阵、工作流输出或摘要。
+    const identities = evaluate('path:.#configurationInstances',
+      'xs: builtins.concatMap (i: [ i.definition.primaryUser.name i.definition.outputName ]) (builtins.attrValues xs)');
+    assert.ok(Array.isArray(identities) && identities.length && identities.every(s => typeof s === 'string' && s));
+    return [...new Set([...identities, ...Object.values(managers).flat()])];
+  } catch {
+    // 旧输入缺少账户信息时仍可构建，公开计划仅显示总量。
+    return null;
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { GITHUB_OUTPUT, RUNNER_TEMP, NIXCACHE_SYSTEM: system } = process.env;
   if (process.argv[2] === 'plan') {
@@ -62,7 +75,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`构建 ${system} 的 ${targets.length} 个配置`);
     // 工作流将描述符 3 接到网页日志。Nix 子进程只继承下面声明的三个标准流。
     const plan = process.argv[3] === '--live'
-      ? buildPlan(Object.values(managers).flat(), line => writeSync(3, line + '\n'))
+      ? buildPlan(privateNames(managers), line => writeSync(3, line + '\n'))
       : null;
     const evidence = process.env.NIXCACHE_OBSERVE === 'true' ? reuseEvidence(RUNNER_TEMP) : null;
     const child = spawn('nix', ['build', ...(evidence ? ['--log-format', 'internal-json'] : []), '--keep-going', '--no-update-lock-file', '--json',

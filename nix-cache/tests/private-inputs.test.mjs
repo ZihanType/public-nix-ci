@@ -97,7 +97,11 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
   scriptFile('nixcache', 'test "$2" = check-key');
   scriptFile('nix', `
     if [[ "$1" == eval ]]; then
-      echo '{"nixos":["private-host"]}'
+      if [[ "$*" == *configurationInstances* ]]; then
+        echo '["private-account","private-host"]'
+      else
+        echo '{"nixos":["private-host"]}'
+      fi
       exit 0
     fi
     if [[ "$1" == path-info ]]; then
@@ -108,8 +112,9 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
     test "$1" = build
     test "$2" = --log-format && test "$3" = internal-json
     test -z "\${NIXCACHE_ARTIFACT_KEY:-}" && test -z "\${GITHUB_STEP_SUMMARY:-}"
-    echo '@nix {"action":"msg","msg":"this derivation will be built:"}' >&2
+    echo '@nix {"action":"msg","msg":"these 2 derivations will be built:"}' >&2
     echo '@nix {"action":"msg","msg":"  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-2.12.drv"}' >&2
+    echo '@nix {"action":"msg","msg":"  /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-private-account-1.2.drv"}' >&2
     echo '@nix {"action":"msg","msg":"these 3 paths will be fetched (4.1 MiB download, 15.3 MiB unpacked):"}' >&2
     echo '@nix {"action":"start","type":100,"id":42,"fields":["/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-private","http://127.0.0.1:37515","local"]}' >&2
     echo '@nix {"action":"stop","id":42}' >&2
@@ -135,6 +140,7 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
   const [code] = await once(child, 'close');
   assert.equal(code, 0);
   assert.match(web, /hello-2\.12/);
+  assert.match(web, /另有 1 项名称已隐藏/);
   assert.doesNotMatch(web + other, /private|diagnostic|\/nix\/store|result/);
   assert.equal(existsSync(summary), false);
   assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'build.json'))), [{private:'result'}]);
