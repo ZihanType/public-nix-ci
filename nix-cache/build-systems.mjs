@@ -70,7 +70,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log('本轮构建平台', targets);
     appendFileSync(GITHUB_OUTPUT, 'targets=' + JSON.stringify(targets) + '\n');
   } else if (process.argv[2] === 'build') {
-    const managers = evaluate(`path:.#ci.builds.${system}`, 'builtins.mapAttrs (_: builtins.attrNames)');
+    // --keep-going 失败时 stdout 可能完全为空。先保存同一批目标的 derivation，
+    // 即使系统根全部失败也能从本次图中找回已实现的依赖。
+    const builds = evaluate(`path:.#ci.builds.${system}`,
+      'builtins.mapAttrs (_: builtins.mapAttrs (_: target: target.drvPath))');
+    const managers = Object.fromEntries(Object.entries(builds).map(([m,items]) => [m,Object.keys(items)]));
     const targets = buildTargets(system, managers);
     console.log(`构建 ${system} 的 ${targets.length} 个配置`);
     // 工作流将描述符 3 接到网页日志。Nix 子进程只继承下面声明的三个标准流。
@@ -89,10 +93,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       if (evidence) evidence.line(line, message=>plan?.line(message));
       else plan?.line(line);
     });
-    const [status] = await once(child, 'close');
+    const [status, signal] = await once(child, 'close');
     plan?.finish(status === 0);
-    if (status !== 0) throw new Error('平台构建失败，跳过该平台的上传');
+    if (signal || status === null) throw new Error('构建进程已中断');
     evidence?.finish();
-    writeFileSync(join(RUNNER_TEMP, 'build.json'), Buffer.concat(output));
+    if (status !== 0) {
+      const failedBuild = [...new Set(Object.values(builds).flatMap(Object.values))];
+      writeFileSync(join(RUNNER_TEMP, 'failed-build.json'), JSON.stringify({failedBuild}), {mode:0o600,flag:'wx'});
+      // 保留非零结果，交给 private-run.sh 加密失败诊断。
+      process.exitCode = status;
+    } else {
+      writeFileSync(join(RUNNER_TEMP, 'build.json'), Buffer.concat(output), {mode:0o600,flag:'wx'});
+    }
   } else throw new Error('需要指定 plan 或 build');
 }

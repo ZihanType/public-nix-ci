@@ -1,0 +1,109 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { publication, readJobs } from '../publication.mjs';
+
+const linux = 'x86_64-linux', darwin = 'aarch64-darwin';
+const systems = [linux,darwin];
+const capture = '上传运行时及构建依赖并生成回执';
+const proof = '仅在取得本轮失败目标和加密诊断后继续捕获';
+const complete = '已保存完整构建回执', partial = '已保存部分构建回执', empty = '本平台没有可发布的构建产物';
+const step = (name,conclusion='success') => ({name,conclusion});
+function job(system,marker,attempt=1) {
+  const good = marker === complete;
+  return {id:attempt, name:'Build '+system, run_attempt:attempt, runner_id:attempt, status:'completed',
+    started_at:'start-'+attempt,completed_at:'end-'+attempt,conclusion:good ? 'success' : 'failure',
+    steps:[step('构建本平台全部配置并显示构建和下载计划',good ? 'success':'failure'),
+      step(proof,good ? 'skipped':'success'),step(capture),
+      step(marker),step('保留原构建失败',good ? 'skipped':'failure')]};
+}
+
+test('正式、手动和预热统一按实际回执选择，两个平台都构建失败也能发布成功依赖', () => {
+  for (const left of [partial,complete,empty]) {
+    for (const right of [partial,complete,empty]) {
+      const result = publication(systems,[job(linux,left),job(darwin,right)],1);
+      const expected = systems.filter((_,i)=>[left,right][i] !== empty);
+      assert.equal(result.systems,expected.join(','));
+      assert.deepEqual(result.attempts,Object.fromEntries(expected.map(s=>[s,1])));
+      assert.equal(result.complete,left === complete && right === complete);
+    }
+  }
+});
+
+test('只重跑发布或验收时沿用原编号，重跑失败平台生成新的回执组合', () => {
+  const first = job(linux,complete), failed = job(darwin,partial);
+  const copy = {...first,id:21,run_attempt:2};
+  const result = publication(systems,[copy,failed,first],2);
+  assert.deepEqual(result.attempts,{[linux]:1,[darwin]:1});
+  assert.equal(result.complete,false);
+  const next = publication(systems,[job(darwin,complete,2),copy,failed,first],2);
+  assert.deepEqual(next.attempts,{[linux]:1,[darwin]:2});
+  assert.equal(next.complete,true);
+});
+
+test('重跑没有新产物时保留原快照，不能删减原计划的平台后沿用同一编号', () => {
+  const first = job(linux,complete), failed = job(darwin,partial);
+  const copy = {...first,id:21,run_attempt:2};
+  const jobs = [first,failed,copy,job(darwin,empty,2)];
+  const result = publication(systems,jobs,2);
+  assert.equal(result.systems,'');
+  assert.deepEqual(result.attempts,{});
+  assert.equal(result.complete,false);
+  const retry = publication(systems,[...jobs,{...copy,id:31,run_attempt:3}],3);
+  assert.equal(retry.systems,'');
+  const next = publication(systems,[...jobs,job(linux,partial,3)],3);
+  assert.deepEqual(next.attempts,{[linux]:3});
+});
+
+test('缺少已保存的回执、其他步骤失败、任务取消、重复或未完成时不可沿用旧回执', () => {
+  const previous = [job(darwin,complete),job(linux,partial)];
+  const next = job(linux,partial,2);
+  for (const invalid of [
+    {...next,steps:[]}, {...next,conclusion:'cancelled'}, {...next,status:'in_progress'},
+    {...next,steps:[...next.steps,step(complete)]},
+    {...next,steps:[...next.steps,step('验证私有提交及锁文件','failure')]},
+    {...next,steps:[...next.steps,step(capture,'failure')]},
+    {...next,steps:next.steps.filter(s=>s.name !== capture)},
+    {...next,steps:next.steps.filter(s=>s.name !== proof)},
+    {...next,steps:next.steps.slice(1)},
+    {...next,steps:next.steps.slice(0,-1)}, {...next,conclusion:'success'},
+  ]) assert.throws(()=>publication(systems,[...previous,invalid],2));
+  assert.throws(()=>publication(systems,[...previous,next,next],2));
+  assert.throws(()=>publication(systems,[next],2));
+});
+
+test('兼容 GitHub 将继续执行的构建步骤记录为成功，仍须确认失败诊断和最终失败', () => {
+  const failed = job(linux,partial);
+  failed.steps[0].conclusion = 'success';
+  const result = publication([linux],[failed],1);
+  assert.equal(result.complete,false);
+  assert.equal(result.systems,linux);
+});
+
+test('仅在确认托管 Runner 未分配时允许暂缺，取消或调度原因不明时拒绝发布', () => {
+  const missing = {...job(darwin,empty),runner_id:0,runner_name:'',steps:[],conclusion:'cancelled'};
+  const jobs = [job(linux,complete),missing];
+  const annotations = [
+    {message:'The job was not acquired by Runner of type hosted even after multiple attempts'},
+    {message:'Due to capacity constraints, jobs targeting macos-26 runners may experience longer queue times.'},
+  ];
+  const result = publication(systems,jobs,1,()=>annotations);
+  assert.equal(result.systems,linux);
+  assert.equal(result.complete,false);
+  assert.throws(()=>publication(systems,jobs,1,()=>annotations.slice(1)));
+  assert.throws(()=>publication(systems,jobs,1,()=>[]));
+});
+
+test('短时查询错误和未完成记录可稍后再查，始终缺少作业时停止', async () => {
+  const first = job(linux,complete), second = job(darwin,partial);
+  const pauses = [];
+  let calls = 0;
+  const jobs = await readJobs(systems,()=>{
+    if (++calls === 1) throw Error('临时不可用');
+    if (calls === 2) return [{jobs:[first]}];
+    if (calls === 3) return [{jobs:[first,{...second,status:'in_progress'}]}];
+    return [{jobs:[first]},{jobs:[second]}];
+  },ms=>pauses.push(ms));
+  assert.deepEqual(jobs,[first,second]);
+  assert.equal(pauses.length,3);
+  await assert.rejects(readJobs(systems,()=>[{jobs:[first]}],()=>{}),/未能取得完整/);
+});

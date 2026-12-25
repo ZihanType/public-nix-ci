@@ -43,6 +43,21 @@ test('查询失败保守地选择完整，不能覆盖强制手动选择', () =>
   assert.equal(choose(null,{event:'workflow_dispatch',requested:'full'}),'manual');
 });
 
+test('固定标题只在全平台完整验收步骤和作业都成功时计入每日记录', () => {
+  const full = {name:'全平台完整验收通过',conclusion:'success'};
+  const current = {name:'按原始快照验收缓存',steps:[full]};
+  assert.equal(choose([run([job(0,current)])]),'covered');
+  for (const invalid of [
+    {...current,conclusion:'failure'}, {...current,conclusion:'skipped'},
+    {...current,steps:[{...full,conclusion:'skipped'}]},
+    {...current,steps:[{...full,name:'记录部分发布的验收范围'}]},
+    {...current,steps:[{...full,name:'核对原快照、探针与归档 · full'}]},
+  ]) {
+    assert.equal(choose([run([job(0,invalid)])]),'rollout');
+    assert.equal(choose([run([job(day),job(0,invalid)])]),'daily');
+  }
+});
+
 test('只读包创建时间和不同尝试的任务，跳过本次运行，命中即停止', async () => {
   const env = {NIXCACHE_REPO:'owner/cache',GITHUB_REPOSITORY:'owner/public',GITHUB_RUN_ID:'5',GITHUB_EVENT_NAME:'schedule'};
   const requests = [];

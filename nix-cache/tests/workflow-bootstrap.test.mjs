@@ -53,7 +53,7 @@ test('初始化、构建、GC、统计共用固定排队锁，同次构建按发
   assert.match(build, /build-nix-cache request=\$\{\{ github.event.client_payload.request_id \|\| github.run_id \}\}/);
   for (const workflow of [init,build,gc,report,read('deploy-nix-cache-worker.yml')]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v7.2.0'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v7.3.0'));
   }
   assert.ok(build.includes('nixcache-oci/actions/capture@') && build.includes('nixcache-oci/actions/promote@'));
   assert.equal(build.match(/public-key: .*env.NIXCACHE_PUBLIC_KEY/g)?.length,3);
@@ -120,13 +120,30 @@ test('从本轮构建结果捕获运行时闭包和已实现的构建依赖', ()
   assert.match(workflow, /verification:[\s\S]*default: auto\s+options: \[auto, full\]/);
   assert.match(workflow, /node nix-cache\/verification\.mjs[\s\S]*verification-reason: .*steps\.policy\.outputs\.reason/);
   assert.match(workflow, /verification: .*steps\.publish\.outputs\.verification/);
-  assert.match(verify, /按原始快照验收缓存 · .*needs\.publish-index\.outputs\.verification/);
+  assert.match(verify, /^    name: 按原始快照验收缓存$/m);
+  assert.match(verify, /核对原快照、探针与归档 · .*needs\.publish-index\.outputs\.verification/);
+  assert.match(verify,/全平台完整验收通过\n +if: needs\.publish-index\.outputs\.complete == 'true' && needs\.publish-index\.outputs\.verification == 'full'/);
   assert.doesNotMatch(verify, /sudo rm|inputs\.verification|verification\.mjs/);
   assert.doesNotMatch(verify,/packages: write|actions\/promote|nixcache-inputs/);
   assert.match(capture, /^          build-json: \$\{\{ runner\.temp \}\}\/build\.json$/m);
   assert.match(capture, /^          capture-mode: build-closure$/m);
   assert.match(capture, /^          check-official-cache: 'true'$/m);
   assert.match(capture, /^          probe: \.\/result-nixcache-probe$/m);
+});
+
+test('构建失败仍可上传和验收，保护诊断、保留失败且不放宽校验', () => {
+  const workflow = read('build-nix-cache.yml');
+  const build = workflow.split('\n  build-cache:')[1].split('\n  publish-index:')[0];
+  const publish = workflow.split('\n  publish-index:')[1].split('\n  verify-publication:')[0];
+  const verify = workflow.split('\n  verify-publication:')[1].split('\n  report-uploads:')[0];
+  assert.match(build,/id: build[\s\S]*continue-on-error: true[\s\S]*failed-build\.json[\s\S]*actions\/capture@/);
+  assert.match(build,/actions\/capture@[\s\S]*已保存部分构建回执[\s\S]*保留原构建失败[\s\S]*run: exit 1[\s\S]*保存加密构建诊断/);
+  assert.match(publish,/if: "!cancelled\(\) && needs\.validate-runtime\.result == 'success'/);
+  assert.match(publish,/node nix-cache\/publication\.mjs[\s\S]*systems: .*steps\.receipts\.outputs\.systems/);
+  assert.match(publish,/receipt-attempts: .*steps\.receipts\.outputs\.attempts/);
+  assert.match(verify,/if: "!cancelled\(\) && needs\.publish-index\.result == 'success' && needs\.publish-index\.outputs\.systems != ''"/);
+  assert.match(verify,/receipt-attempts: .*needs\.publish-index\.outputs\.attempts/);
+  assert.match(workflow,/plan-recovery:[\s\S]*needs: .*verify-publication/);
 });
 
 test('安装代理工具前，Nix 不能请求尚未启动的回环缓存', async () => {

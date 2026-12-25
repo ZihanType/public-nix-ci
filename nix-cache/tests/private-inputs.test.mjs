@@ -100,7 +100,7 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
       if [[ "$*" == *configurationInstances* ]]; then
         echo '["private-account","private-host"]'
       else
-        echo '{"nixos":["private-host"]}'
+        echo '{"nixos":{"private-host":"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-private.drv"}}'
       fi
       exit 0
     fi

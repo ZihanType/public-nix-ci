@@ -26,6 +26,11 @@ if [ "$1" = build ]; then
   echo nixcache-build-invoked >&2
   exec "$REAL_NIX" "$@" --print-build-logs
 fi
+if [ "$1" = path-info ] && [ "$2" = --all ]; then
+  # 基线只需本夹具已有的依赖，避免把开发机的整个 Store 读进测试。
+  echo "$FIXTURE_DEP"
+  exit 0
+fi
 exec "$REAL_NIX" "$@"
 `, { mode: 0o755 });
     env.PATH = directory + ':' + env.PATH;
@@ -74,5 +79,27 @@ exec "$REAL_NIX" "$@"
     assert.match(one, /-shared-nixcache-dep$/);
     assert.equal(readFileSync(one, 'utf8'), directory.split('/').pop());
     for (const root of roots) assert.equal(run('nix-store', ['--query', '--references', root]).trim(), one);
+
+    // 整个平台只有一个失败的系统根时，仍要交付目标图。成功依赖由工具查询，
+    // 禁止从 stdout 猜测、重复构建或把先前另一个系统根混入本次结果。
+    const original = readFileSync(join(cwd,'flake.nix'),'utf8');
+    const failing = original.replace('printf %s $shared > $out','exit 1')
+      .replace('system-manager."same.host" = item "cache-two";','');
+    writeFileSync(join(cwd,'flake.nix'),failing);
+    rmSync(env.NIXCACHE_BUILD_FILE);
+    env.FIXTURE_DEP = one;
+    env.NIXCACHE_OBSERVE = 'true';
+    const failed = spawnSync(process.execPath,[
+      fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build',
+    ],{cwd,env,encoding:'utf8'});
+    assert.notEqual(failed.status,0);
+    assert.equal(failed.stderr.split('nixcache-build-invoked').length-1,1);
+    const {failedBuild} = JSON.parse(readFileSync(join(directory,'failed-build.json')));
+    assert.equal(failedBuild.length,1);
+    assert.ok(failedBuild[0].endsWith('-cache-one.drv'));
+    const graph = run('nix-store',['--query','--requisites','--include-outputs',...failedBuild]).split('\n');
+    assert.ok(graph.includes(one));
+    assert.ok(!roots.some(root=>graph.includes(root)));
+    assert.ok(JSON.parse(readFileSync(join(directory,'reuse-evidence.json'))).before.includes(one));
   } finally { rmSync(directory, { recursive:true, force:true }); }
 });

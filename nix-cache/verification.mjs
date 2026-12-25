@@ -17,7 +17,10 @@ export function selectVerification({ now, created, event, requested, history }) 
   const covered = new Set();
   for (const run of history.filter(relevant)) {
     for (const job of run.jobs) {
-      if (job.name !== '按原始快照验收缓存 · full' || job.conclusion !== 'success') continue;
+      const full = job.name === '按原始快照验收缓存 · full' ||
+        (job.name === '按原始快照验收缓存' && job.steps?.some(step =>
+          step.name === '全平台完整验收通过' && step.conclusion === 'success'));
+      if (!full || job.conclusion !== 'success') continue;
       const start = Date.parse(job.started_at), end = Date.parse(job.completed_at);
       if (!(start >= created && end >= start && end <= now)) continue;
       enabled = true;

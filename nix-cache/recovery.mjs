@@ -4,17 +4,21 @@ import { appendFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
+export function capacityFailure(job, annotations) {
+  if (!/^Build [a-z0-9_-]+$/.test(job.name) || !['failure','cancelled'].includes(job.conclusion) ||
+      job.runner_id !== 0 || job.runner_name || !Array.isArray(job.steps) || job.steps.length ||
+      !Number.isSafeInteger(job.id)) return false;
+  const messages = annotations(job.id).map(a=>a.message);
+  return messages.includes('The job was not acquired by Runner of type hosted even after multiple attempts') &&
+    messages.some(s=>/^Due to capacity constraints, jobs targeting .+ runners may experience longer queue times\.$/.test(s));
+}
+
 export function retryTargets(jobs, attempt, annotations) {
   if (![1, 2].includes(attempt)) return [];
   const targets = [];
   for (const job of jobs) {
     if (['success','skipped'].includes(job.conclusion) || job.name === '评估构建调度恢复') continue;
-    if (!/^Build [a-z0-9_-]+$/.test(job.name) || !['failure','cancelled'].includes(job.conclusion) ||
-        job.run_attempt !== attempt || job.runner_id !== 0 || job.runner_name ||
-        !Array.isArray(job.steps) || job.steps.length || !Number.isSafeInteger(job.id)) return [];
-    const messages = annotations(job.id).map(a=>a.message);
-    if (!messages.includes('The job was not acquired by Runner of type hosted even after multiple attempts') ||
-        !messages.some(s=>/^Due to capacity constraints, jobs targeting .+ runners may experience longer queue times\.$/.test(s))) return [];
+    if (job.run_attempt !== attempt || !capacityFailure(job,annotations)) return [];
     targets.push(job.id);
   }
   return targets;
