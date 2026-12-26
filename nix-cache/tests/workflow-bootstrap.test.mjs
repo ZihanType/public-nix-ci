@@ -5,34 +5,6 @@ import { createServer } from 'node:http';
 
 const read = name => readFileSync(new URL('../../.github/workflows/' + name, import.meta.url), 'utf8');
 
-test('网关离线构建按核心、下载模式和工具链隔离缓存，只交付已验证的部署目录', () => {
-  const workflow = read('deploy-nix-cache-worker.yml');
-  const [build, deploy] = workflow.split('  deploy-worker:');
-  assert.doesNotMatch(build, /secrets\.|CLOUDFLARE_API_TOKEN|ensure-subdomain/);
-  assert.match(build, /key: .*inputs\.nar_delivery.*worker-core\.outputs\.digest.*config\.ts.*package\*\.json/);
-  assert.match(build, /npm run build[\s\S]+cf deploy --prebuilt --dry-run[\s\S]+cf dev /);
-  assert.match(build, /upload-artifact@[\s\S]+path: nix-cache\/\.cloudflare\/output\/v1\//);
-  assert.match(deploy, /if: inputs\.deploy[\s\S]+download-artifact@[\s\S]+path: nix-cache\/\.cloudflare\/output\/v1/);
-  assert.doesNotMatch(deploy, /npm run build|cf build/);
-});
-
-test('切换 Worker 前须用线上只读令牌确认私有包和两端签名探针，切换后仍需真实下载', () => {
-  const workflow = read('deploy-nix-cache-worker.yml');
-  const [deploy, verify] = workflow.split('  deploy-worker:')[1].split('  verify-reader:');
-  const [before, publish] = deploy.split('cf deploy --prebuilt --no-provision --secrets-file');
-  assert.ok(publish && verify);
-  assert.match(before, /uses: ZihanType\/nixcache-oci\/actions\/install@/);
-  assert.match(before, /GH_TOKEN: \$\{\{ secrets\.NIXCACHE_GHCR_READ_TOKEN \}\}/);
-  assert.match(before, /\.env\.NIXCACHE_REPO\.value == \$repo/);
-  assert.match(before, /\.env\.NIXCACHE_NAR_DELIVERY\.value == \$delivery/);
-  assert.match(before, /nixcache probe[\s\S]*node ensure-subdomain\.mjs[\s\S]*umask 077/);
-  assert.match(workflow, /NIXCACHE_REQUIRE_PRIVATE: 'true'/);
-  assert.doesNotMatch(workflow, /packages\/container\//);
-  assert.match(before, /for system in aarch64-darwin x86_64-linux; do[\s\S]+nixcache probe --system "\$system"[\s\S]+--max-bytes 65536/);
-  assert.doesNotMatch(before, /continue-on-error|\|\| true/);
-  assert.match(verify, /needs: deploy-worker[\s\S]+nix copy[\s\S]+nix store verify/);
-});
-
 test('初始化、构建、GC、统计共用固定排队锁，同次构建按发现的平台并行', () => {
   const init = read('init-nix-cache.yml');
   const build = read('build-nix-cache.yml'), gc = read('gc-nix-cache.yml'), report = read('report-nix-cache.yml');
@@ -51,9 +23,9 @@ test('初始化、构建、GC、统计共用固定排队锁，同次构建按发
   assert.match(build, /actions\/download-artifact@[\s\S]+nixcache artifact open inputs[\s\S]+checkout\.sh/);
   assert.doesNotMatch(build, /commit_sha|source_run|NIXCACHE_REVISION|NIXCACHE_LOCK_HASH|NIXCACHE_PROBE_PATH|outputs\.lock_hash/);
   assert.match(build, /build-nix-cache request=\$\{\{ github.event.client_payload.request_id \|\| github.run_id \}\}/);
-  for (const workflow of [init,build,gc,report,read('deploy-nix-cache-worker.yml')]) {
+  for (const workflow of [init,build,gc,report]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v7.3.1'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v8.0.0'));
   }
   assert.ok(build.includes('nixcache-oci/actions/capture@') && build.includes('nixcache-oci/actions/promote@'));
   assert.equal(build.match(/public-key: .*env.NIXCACHE_PUBLIC_KEY/g)?.length,3);

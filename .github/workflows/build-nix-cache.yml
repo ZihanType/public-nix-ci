@@ -50,7 +50,7 @@ jobs:
         with:
           node-version: '26'
 
-      - uses: ZihanType/nixcache-oci/actions/install@v7.3.1
+      - uses: ZihanType/nixcache-oci/actions/install@v8.0.0
       - name: 检出本轮私有输入
         env:
           PRIVATE_REPO_ACCESS_TOKEN: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
@@ -143,7 +143,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
-      - uses: ZihanType/nixcache-oci/actions/install@v7.3.1
+      - uses: ZihanType/nixcache-oci/actions/install@v8.0.0
       - name: 取回本轮加密输入
         uses: actions/download-artifact@v8
         with:
@@ -176,7 +176,7 @@ jobs:
 
       - name: 启动 Runner 内的 GHCR 读取代理
         id: ghcr-proxy
-        uses: ZihanType/nixcache-oci/actions/proxy@v7.3.1
+        uses: ZihanType/nixcache-oci/actions/proxy@v8.0.0
         with:
           operation: start
           repo: ${{ env.NIXCACHE_REPO }}
@@ -218,7 +218,7 @@ jobs:
 
       - name: 上传运行时及构建依赖并生成回执
         id: capture
-        uses: ZihanType/nixcache-oci/actions/capture@v7.3.1
+        uses: ZihanType/nixcache-oci/actions/capture@v8.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           system: ${{ env.NIXCACHE_SYSTEM }}
@@ -244,7 +244,7 @@ jobs:
         run: echo '本平台构建失败，没有已实现的产物。' >> "$GITHUB_STEP_SUMMARY"
       - name: 停止 Runner 内的 GHCR 读取代理
         if: always() && steps.ghcr-proxy.outcome == 'success'
-        uses: ZihanType/nixcache-oci/actions/proxy@v7.3.1
+        uses: ZihanType/nixcache-oci/actions/proxy@v8.0.0
         with:
           operation: stop
       - name: 保留原构建失败
@@ -301,7 +301,7 @@ jobs:
       - name: 统一发布生产索引
         if: steps.receipts.outputs.systems != ''
         id: publish
-        uses: ZihanType/nixcache-oci/actions/promote@v7.3.1
+        uses: ZihanType/nixcache-oci/actions/promote@v8.0.0
         with:
           verification-reason: ${{ steps.policy.outputs.reason }}
           repo: ${{ env.NIXCACHE_REPO }}
@@ -341,10 +341,10 @@ jobs:
       packages: read
     steps:
       - uses: cachix/install-nix-action@v32
-      - uses: ZihanType/nixcache-oci/actions/install@v7.3.1
+      - uses: ZihanType/nixcache-oci/actions/install@v8.0.0
       - name: 核对原快照、探针与归档 · ${{ needs.publish-index.outputs.verification }}
         id: verify
-        uses: ZihanType/nixcache-oci/actions/verify@v7.3.1
+        uses: ZihanType/nixcache-oci/actions/verify@v8.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
@@ -372,7 +372,7 @@ jobs:
       actions: read
     steps:
       - name: 在 Summary 汇总各次尝试的实际上传量
-        uses: ZihanType/nixcache-oci/actions/report@v7.3.1
+        uses: ZihanType/nixcache-oci/actions/report@v8.0.0
         continue-on-error: true
         with:
           kind: metrics

@@ -1,6 +1,6 @@
 # 继续按平台构建，读取时共用一个生产索引
 
-从 v4.0.0 起保留 [ADR-0008](0008-consume-cache-operations-and-actions.md) 的工具职责划分，改用单一读取网关和全局生产索引。各平台共用内容和保留期限，构建仍然按平台并行。
+从 v4.0.0 起保留 [ADR-0008](0008-consume-cache-operations-and-actions.md) 的工具职责划分，改用全局生产索引。各平台共用内容和保留期限，构建仍然按平台并行。
 
 ## 首次构建
 
@@ -14,6 +14,4 @@ v4 新格式从空缓存启用，接受重新上传的成本。首次构建自�
 
 ## 私有读取与生产部署
 
-本仓库负责生产部署。沿用现有网址和 [私有读取认证](0001-private-storage-and-authenticated-reading.md)，由单个 Worker 使用全局生产索引，取代 [ADR-0008](0008-consume-cache-operations-and-actions.md) 的双平台转发。取消 KV 绑定，保留代理转发和临时直链两种下载方式。只有确认缓存缺失才回退到官方缓存，服务故障应返回错误。
-
-保留 [CI 直读 GHCR](0002-ci-reads-ghcr-without-the-online-gateway.md) 的约定。部署验收继续从同一个网址分别下载各平台的独立探针并验签，防止一个平台的成功掩盖另一个平台缺少产物。
+[本地代理](0020-use-local-proxy-for-private-reads.md)使用全局生产索引。发布验收分别下载各平台的独立探针并验签。
