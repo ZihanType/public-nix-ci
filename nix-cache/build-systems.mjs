@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -47,6 +47,21 @@ function evaluate(path, expression) {
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }));
 }
 
+function scope(dir, system) {
+  const { GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: runAttempt, NIXCACHE_REPO: repo } = process.env;
+  const inputId = readFileSync(join(dir, 'input-id'), 'utf8').trim();
+  assert.ok(runId && runAttempt && repo && system && inputId, '缺少本轮输入或构建上下文');
+  return { runId, runAttempt, repo, system, inputId };
+}
+
+function platform(system) {
+  const builds = evaluate(`path:.#ci.builds.${system}`,
+    'builtins.mapAttrs (_: builtins.mapAttrs (_: target: target.drvPath))');
+  const managers = Object.fromEntries(Object.entries(builds).map(([m,items]) => [m,Object.keys(items)]));
+  const derivations = [...new Set(Object.values(builds).flatMap(Object.values))];
+  return { managers, derivations, targets: buildTargets(system, managers) };
+}
+
 function privateNames(managers) {
   try {
     // 只在构建机内读取账户和实例标识，绝不写入矩阵、工作流输出或摘要。
@@ -69,20 +84,38 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const targets = planSystems(counts);
     console.log('本轮构建平台', targets);
     appendFileSync(GITHUB_OUTPUT, 'targets=' + JSON.stringify(targets) + '\n');
+  } else if (process.argv[2] === 'register') {
+    // 由 Nix 给出每个目标实际选中的输出。预演禁止代换，避免在读取代理启动前请求远端。
+    const {targets} = platform(system);
+    const selected = JSON.parse(execFileSync('nix',
+      ['build', '--dry-run', '--offline', '--no-update-lock-file', '--no-link', '--json', ...targets],
+      {encoding:'utf8', stdio:['ignore','pipe','pipe']}));
+    assert.ok(selected.length && selected.every(t => t.drvPath && Object.keys(t.outputs).length), '构建目标未选定输出');
+    writeFileSync(join(RUNNER_TEMP, 'build-targets.json'),
+      JSON.stringify({...scope(RUNNER_TEMP, system), targets:selected}), { mode:0o600, flag:'wx' });
   } else if (process.argv[2] === 'build') {
-    // --keep-going 失败时 stdout 可能完全为空。先保存同一批目标的 derivation，
-    // 即使系统根全部失败也能从本次图中找回已实现的依赖。
-    const builds = evaluate(`path:.#ci.builds.${system}`,
-      'builtins.mapAttrs (_: builtins.mapAttrs (_: target: target.drvPath))');
-    const managers = Object.fromEntries(Object.entries(builds).map(([m,items]) => [m,Object.keys(items)]));
-    const targets = buildTargets(system, managers);
+    // --keep-going 失败时 stdout 可能完全为空。保留同一批目标的派生供失败收尾使用。
+    const {managers, derivations, targets: configurations} = platform(system);
+    let targets = configurations;
+    const options = [];
+    const session = process.env.NIXCACHE_BUILD_SESSION;
+    if (session) {
+      const registered = JSON.parse(readFileSync(join(RUNNER_TEMP, 'build-targets.json'), 'utf8'));
+      const sameRound = Object.entries(scope(RUNNER_TEMP, system)).every(([k,v]) => registered[k] === v);
+      const planned = new Set(registered.targets.map(t => t.drvPath));
+      assert.ok(sameRound && planned.size === derivations.length && derivations.every(d => planned.has(d)),
+        '构建输入与已登记目标不符');
+      // 直接构建已登记的派生与输出，防止重新求值改变输出选择。
+      targets = registered.targets.map(t => t.drvPath + '^' + Object.keys(t.outputs).join(','));
+      options.push('--option', 'post-build-hook', readFileSync(join(session, 'hook'), 'utf8').trim());
+    }
     console.log(`构建 ${system} 的 ${targets.length} 个配置`);
     // 工作流将描述符 3 接到网页日志。Nix 子进程只继承下面声明的三个标准流。
     const plan = process.argv[3] === '--live'
       ? buildPlan(privateNames(managers), line => writeSync(3, line + '\n'))
       : null;
-    const evidence = process.env.NIXCACHE_OBSERVE === 'true' ? reuseEvidence(RUNNER_TEMP) : null;
-    const child = spawn('nix', ['build', ...(evidence ? ['--log-format', 'internal-json'] : []), '--keep-going', '--no-update-lock-file', '--json',
+    const evidence = process.env.NIXCACHE_OBSERVE === 'true' ? reuseEvidence(RUNNER_TEMP, derivations) : null;
+    const child = spawn('nix', ['build', ...options, ...(evidence ? ['--log-format', 'internal-json'] : []), '--keep-going', '--no-update-lock-file', '--json',
       '--out-link', join(RUNNER_TEMP, 'result'), ...targets], { stdio: ['ignore', 'pipe', 'pipe'] });
     const output = [];
     child.stdout.on('data', chunk => output.push(chunk));
@@ -98,12 +131,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (signal || status === null) throw new Error('构建进程已中断');
     evidence?.finish();
     if (status !== 0) {
-      const failedBuild = [...new Set(Object.values(builds).flatMap(Object.values))];
+      const failedBuild = derivations;
       writeFileSync(join(RUNNER_TEMP, 'failed-build.json'), JSON.stringify({failedBuild}), {mode:0o600,flag:'wx'});
       // 保留非零结果，交给 private-run.sh 加密失败诊断。
       process.exitCode = status;
     } else {
       writeFileSync(join(RUNNER_TEMP, 'build.json'), Buffer.concat(output), {mode:0o600,flag:'wx'});
     }
-  } else throw new Error('需要指定 plan 或 build');
+  } else throw new Error('需要指定 plan、register 或 build');
 }

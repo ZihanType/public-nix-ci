@@ -95,6 +95,10 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
   const scriptFile = (name, body) => writeFileSync(join(cwd, name), '#!/bin/bash\nset -eu\n' + body, {mode:0o700});
   Object.assign(env, {PATH: cwd + ':' + env.PATH, NIXCACHE_SYSTEM: 'x86_64-linux', NIXCACHE_OBSERVE: 'true', GITHUB_STEP_SUMMARY: summary});
   scriptFile('nixcache', 'test "$2" = check-key');
+  scriptFile('nix-store', `
+    test "$*" = "--query --requisites --include-outputs /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-private.drv"
+    echo '/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-local'
+  `);
   scriptFile('nix', `
     if [[ "$1" == eval ]]; then
       if [[ "$*" == *configurationInstances* ]]; then
@@ -102,11 +106,6 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
       else
         echo '{"nixos":{"private-host":"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-private.drv"}}'
       fi
-      exit 0
-    fi
-    if [[ "$1" == path-info ]]; then
-      test "$2" = --all
-      echo '/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-local'
       exit 0
     fi
     test "$1" = build

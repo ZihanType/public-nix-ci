@@ -27,9 +27,8 @@ if [ "$1" = build ]; then
   exec "$REAL_NIX" "$@" --print-build-logs
 fi
 if [ "$1" = path-info ] && [ "$2" = --all ]; then
-  # 基线只需本夹具已有的依赖，避免把开发机的整个 Store 读进测试。
-  echo "$FIXTURE_DEP"
-  exit 0
+  # 禁止观测访问整机 Store。回退到全量扫描时应丢失基线，后续断言会失败。
+  exit 1
 fi
 exec "$REAL_NIX" "$@"
 `, { mode: 0o755 });
@@ -64,6 +63,30 @@ exec "$REAL_NIX" "$@"
     const output = readFileSync(env.GITHUB_OUTPUT, 'utf8');
     assert.doesNotMatch(output, /same\.host|elsewhere|nixos|system-manager|home-manager/);
     assert.equal(JSON.parse(output.slice('targets='.length)).length, 2);
+    // 从同一批配置登记可复核的选定输出。构建钩子运行在 daemon 身份下，
+    // 只检查构建通知的公开结果，不给它额外的凭据或 Runner 环境。
+    Object.assign(env, { GITHUB_RUN_ID:'921', GITHUB_RUN_ATTEMPT:'3', NIXCACHE_REPO:'fixture/cache' });
+    writeFileSync(join(directory, 'input-id'), 'private-version', { mode:0o600 });
+    const log = script('build-systems', 'register');
+    assert.doesNotMatch(log, /private-version|cache-one|same\.host|nix\/store/);
+    const registered = JSON.parse(readFileSync(join(directory, 'build-targets.json')));
+    assert.deepEqual({...registered, targets:undefined}, {
+      runId:'921', runAttempt:'3', repo:'fixture/cache', inputId:'private-version', system, targets:undefined,
+    });
+    assert.equal(registered.targets.length, 2);
+    assert.ok(registered.targets.every(item => item.drvPath.endsWith('.drv') && Object.keys(item.outputs).join() === 'out'));
+    const session = env.NIXCACHE_BUILD_SESSION = join(directory, 'session');
+    mkdirSync(session, { mode:0o700 });
+    const hook = join(session, 'post-build-hook');
+    writeFileSync(hook, `#!/bin/sh
+printf '%s\\n' "$OUT_PATHS" >> "${session}/notified"
+`, { mode:0o700 });
+    writeFileSync(join(session, 'hook'), hook);
+    const stale = spawnSync(process.execPath, [
+      fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build',
+    ], { cwd, env:{...env,GITHUB_RUN_ATTEMPT:'4'}, encoding:'utf8' });
+    assert.notEqual(stale.status, 0);
+    assert.doesNotMatch(stale.stderr, /nixcache-build-invoked|private-version|cache-one|same\.host/);
     const build = spawnSync(process.execPath, [
       fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build',
     ], { cwd, env, encoding: 'utf8' });
@@ -74,7 +97,10 @@ exec "$REAL_NIX" "$@"
     const roots = JSON.parse(readFileSync(env.NIXCACHE_BUILD_FILE)).map(item => item.outputs.out);
     assert.equal(roots.length, 2);
     assert.equal(new Set(roots).size, 2);
+    assert.deepEqual(registered.targets, JSON.parse(readFileSync(env.NIXCACHE_BUILD_FILE)));
     const [one, two] = roots.map(path => readFileSync(path, 'utf8'));
+    assert.deepEqual(readFileSync(join(session, 'notified'), 'utf8').trim().split('\n').sort(), [one,...roots].sort());
+    delete env.NIXCACHE_BUILD_SESSION;
     assert.equal(one, two);
     assert.match(one, /-shared-nixcache-dep$/);
     assert.equal(readFileSync(one, 'utf8'), directory.split('/').pop());
@@ -87,7 +113,6 @@ exec "$REAL_NIX" "$@"
       .replace('system-manager."same.host" = item "cache-two";','');
     writeFileSync(join(cwd,'flake.nix'),failing);
     rmSync(env.NIXCACHE_BUILD_FILE);
-    env.FIXTURE_DEP = one;
     env.NIXCACHE_OBSERVE = 'true';
     const failed = spawnSync(process.execPath,[
       fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build',

@@ -271,6 +271,12 @@ macOS 系统构建固定使用 `macos-26`，目标为 `aarch64-darwin`。Runner 
 
 按北京时间自然日、平台和常规构建或预热分别累计路径数与 NAR 字节。私有覆盖率使用捕获集合，实际复用率排除构建前已有路径及探针。来源不明单列，缺失数据会告警。收集至少 14 个完整观测日后，按[路径用途回放](docs/adr/0016-measure-reuse-before-changing-retention.md)比较运行时 3 或 7 天、构建依赖 1 或 3 天、探针固定 3 天的四种组合。生产继续统一保留 3 天。
 
+## 构建通知接入
+
+使用支持[构建通知](docs/adr/0021-publish-ready-outputs-during-build.md)的工具发行版时，在恢复本轮输入并安装 Nix 后通过 `private-run.sh` 运行 `node build-systems.mjs register`。该命令在本地预演平台的所有目标，向 `$RUNNER_TEMP/build-targets.json` 写入选定输出、派生路径、缓存仓库、平台、输入和运行尝试。原始构建信息只保存在 Runner。
+
+启动代理时给 `actions/proxy` 传入上述文件作为 `build-targets`，另传 `$RUNNER_TEMP/input-id` 作为 `input-id-file`。代理设置 `NIXCACHE_BUILD_SESSION` 后，`build-systems.mjs build` 会核对登记上下文并使用该会话的构建后钩子。仍然只执行一次实际构建，共享本机已有的依赖。复用统计的构建前基线只查询平台目标图，不能据此授予发布权限。
+
 ## 验证与文档
 
 消费者回归由 `node --test nix-cache/tests/*.test.mjs` 执行，覆盖私有输入、平台和构建配置、工作流约束、发布和验收。依赖 Nix 的用例在安装了 Nix 的 Runner 上运行。通用的回执校验、代理清理与排队、上传计量、统计、真实 GHCR 上传及回收测试随工具发行。生产闭包由每轮构建的独立任务验收。

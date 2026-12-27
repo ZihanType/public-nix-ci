@@ -28,11 +28,12 @@ export function copyEvents() {
   return {line,copies};
 }
 
-export function reuseEvidence(dir) {
+export function reuseEvidence(dir, derivations) {
   const events = copyEvents();
   let before;
   try {
-    before = execFileSync('nix',['path-info','--all'],{encoding:'utf8',maxBuffer:64*1024*1024,
+    // 只统计本轮目标图中已实现的依赖，此处的观测记录不授予发布权限。
+    before = execFileSync('nix-store',['--query','--requisites','--include-outputs',...derivations],{encoding:'utf8',maxBuffer:64*1024*1024,
       stdio:['ignore','pipe','inherit']}).split('\n').filter(Boolean);
   } catch { /* 缺失基线时不能把所有路径计作新增 */ }
   return {line:events.line,finish(){
