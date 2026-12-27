@@ -30,7 +30,7 @@ jobs:
       id-token: write
     steps:
       - name: 在 Summary 展示 GHCR 可核算占用
-        uses: ZihanType/nixcache-oci/actions/report@v13.0.1
+        uses: ZihanType/nixcache-oci/actions/report@v13.0.2
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           kind: inventory
@@ -48,7 +48,7 @@ jobs:
       contents: read
     steps:
       - name: 核对账户和项目的 Cloudflare 用量
-        uses: ZihanType/nixcache-oci/actions/report@v13.0.1
+        uses: ZihanType/nixcache-oci/actions/report@v13.0.2
         with:
           kind: usage
           analytics-token: ${{ secrets.NIXCACHE_ANALYTICS_TOKEN }}
