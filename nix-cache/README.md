@@ -1,6 +1,6 @@
 # 私有 Nix 二进制缓存
 
-为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。工作流固定使用 [nixcache-oci v13.0.2](https://github.com/ZihanType/nixcache-oci/releases/tag/v13.0.2)，所有平台共用一个生产索引。平台观测记录收尾中核实登记范围和查询闭包的耗时。成功的成本附件另有 `timing` 数值，按阶段记录回执加密传输、续期、冻结及验收分项，缺失时保留未知。续期至冻结的总耗时和验收总耗时仍以本轮计时附件为准。切换步骤见[升级与故障恢复](#升级与故障恢复)。
+为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。工作流固定使用 [nixcache-oci v13.0.3](https://github.com/ZihanType/nixcache-oci/releases/tag/v13.0.3)，所有平台共用一个生产索引。代理在空闲时持续登记本机已有产物，收到新通知或排空请求时优先处理。平台收尾先核对登记范围和本机闭包，排空后可并行核对更多复用路径，保持原有归档传输和新产物发布并发。成功的成本附件另有 `timing` 数值，按阶段记录回执加密传输、续期、冻结及验收分项，缺失时保留未知。续期至冻结的总耗时和验收总耗时仍以本轮计时附件为准。切换步骤见[升级与故障恢复](#升级与故障恢复)。
 
 ## 长期需求与验收条件
 
@@ -50,7 +50,7 @@
 
 每次派发都使用随机生成的关联码。公开标题为 `build-nix-cache request=<关联码>`，手动和定时运行使用公开运行编号。私有提交只用于内部检出和校验。构建与发布任务从同一份认证密文恢复输入标识，不在任务输出、命令日志或公开摘要中显示私有提交、锁文件摘要、实例名、Store 路径和对象摘要。
 
-首次部署前按[附件管理说明](https://github.com/ZihanType/nixcache-oci/blob/v13.0.2/docs/operations.md#加密附件)准备密钥。输入保留 1 天，每个平台的加密回执和加密验收快照保留 2 天，GC 明细和敏感故障诊断加密保留 7 天，上传量汇总、加密盘点与加密观测记录保留 30 天。下载并解压后，用 `nixcache artifact decrypt file.enc --output result.json` 恢复。其他机器可从私有仓库的 `artifact-key.age` 交互导入，备份密码不随仓库同步。计量只含请求计数和字节。历史运行按原保存期限到期。
+首次部署前按[附件管理说明](https://github.com/ZihanType/nixcache-oci/blob/v13.0.3/docs/operations.md#加密附件)准备密钥。输入保留 1 天，每个平台的加密回执和加密验收快照保留 2 天，GC 明细和敏感故障诊断加密保留 7 天，上传量汇总、加密盘点与加密观测记录保留 30 天。下载并解压后，用 `nixcache artifact decrypt file.enc --output result.json` 恢复。其他机器可从私有仓库的 `artifact-key.age` 交互导入，备份密码不随仓库同步。计量只含请求计数和字节。历史运行按原保存期限到期。
 
 ## 日常流程
 
@@ -134,7 +134,7 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 
 轻量验收跳过磁盘清理。完整验收只在预计空间不足时清理一次性托管 Runner 的预装工具。验证文件缓存使用 zstd，各平台顺序验收并及时释放数据。本机不下载 NAR 或执行系统构建。
 
-个人设备的独立只读凭据、回环认证和分段下载见[本地代理说明](https://github.com/ZihanType/nixcache-oci/blob/v13.0.2/docs/operations.md#个人设备)。构建任务使用工作流凭据，默认关闭分段。客户端的分段、重试和本地进度不会传入 CI 报告。
+个人设备的独立只读凭据、回环认证和分段下载见[本地代理说明](https://github.com/ZihanType/nixcache-oci/blob/v13.0.3/docs/operations.md#个人设备)。构建任务使用工作流凭据，默认关闭分段。客户端的分段、重试和本地进度不会传入 CI 报告。
 
 ## CI 缓存优先级与测速
 
@@ -173,7 +173,7 @@ Runner 启用 `keep-derivations` 和 `keep-outputs`，在本次上传前保留�
 
 报告分别展示账户与项目在 UTC 当日的请求量、CPU P50 / P99、D1 读写行数及可核实的免费额度占比。构建附带统计另列本次尝试开始至采集前的用量，窗口可能包括其他流量。采集不完整时缺项标为未知，独立统计保留部分报告并失败，构建附带统计只告警。
 
-日用量附件的 `cloudflare.daily.account.storageSample` 和 `cloudflare.daily.project.storageSample` 记录字节数、占存储上限的百分比、观测库数及最早和最晚采样时刻。账户汇总最近 24 小时内各观测库的最新样本，项目只取指定库。各库时刻可能不同，可能遗漏新库或包含已删除的库。没有可靠样本时为 `null`，实测零字节有效。`complete` 只表示已取得所列指标，实时总量和剩余额度仍未知。详见[构建观测与免费额度](https://github.com/ZihanType/nixcache-oci/blob/v13.0.2/docs/operations.md#构建观测与免费额度)。
+日用量附件的 `cloudflare.daily.account.storageSample` 和 `cloudflare.daily.project.storageSample` 记录字节数、占存储上限的百分比、观测库数及最早和最晚采样时刻。账户汇总最近 24 小时内各观测库的最新样本，项目只取指定库。各库时刻可能不同，可能遗漏新库或包含已删除的库。没有可靠样本时为 `null`，实测零字节有效。`complete` 只表示已取得所列指标，实时总量和剩余额度仍未知。详见[构建观测与免费额度](https://github.com/ZihanType/nixcache-oci/blob/v13.0.3/docs/operations.md#构建观测与免费额度)。
 
 本地 `nixcache report overview --days 14 --html cache.html` 按运行和尝试对照样本。按同平台、同用途、相同输入组和缓存组比较整轮耗时、构建中的传输量和重叠、收尾等待、发布延迟以及账户和项目用量。覆盖率以代理启动时的签名内容为准，同轮跨机复用和重跑复用以真实归档复制、签名和发布来源为准。可读延迟从构建完成通知算到 D1 生产索引生效。构建前未覆盖、收到通知且由本机在本次尝试首次发布的路径，即使复用已有归档也计入延迟，复用归档不增加上传量。缺少构建完成通知的上传延迟标为未知。
 
@@ -198,7 +198,7 @@ fork 的 `NIXCACHE_UPLOAD_JOURNAL` 在 HTTP 客户端消费请求体时记录大
 
 排障时下载对应尝试的 `ghcr-storage-report-attempt-*`，先看 `inventory.issues`，再用 `inventory.failures` 定位读取阶段、操作、对象摘要或版本页、是否属于生产数据、可取得的状态码和尝试次数。报告只保留固定的错误分类和经过约束的字段，避免公开临时下载地址、认证信息及响应正文。
 
-生产保留期为 **3 天（72 小时）**。工作流调用 `ZihanType/nixcache-oci/actions/gc@v13.0.2`，显式传入 `retention-days: 3`。以 D1 的首次发布时间或最近续期时间为准。恰满三天仍保留。构建取消后，已发布的产物及其私有依赖仍可复用。保留期内的产物递归保护跨平台私有依赖和引用环。引用保护不改写原时间，下载与验收重试不续期。
+生产保留期为 **3 天（72 小时）**。工作流调用 `ZihanType/nixcache-oci/actions/gc@v13.0.3`，显式传入 `retention-days: 3`。以 D1 的首次发布时间或最近续期时间为准。恰满三天仍保留。构建取消后，已发布的产物及其私有依赖仍可复用。保留期内的产物递归保护跨平台私有依赖和引用环。引用保护不改写原时间，下载与验收重试不续期。
 
 GC 每天北京时间 03:17 触发，也可在 `main` 手动运行。构建、GC、备份共用 `nixcache-operations` 工作流级互斥组。工作流的 `NIXCACHE_METADATA_URL` 与构建使用相同的元数据服务地址。Worker 的 `NIXCACHE_GC_WORKFLOW_REF` 绑定 `ZihanType/public-nix-ci/.github/workflows/gc-nix-cache.yml@refs/heads/main`。GC 作业通过 `id-token: write` 获得独立的元数据回收身份，使用 `packages: write` 和 Action 默认的 `github.token` 访问归档。包设置需授予本仓库 Admin 权限。
 
@@ -214,11 +214,11 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 
 每日 GC 结束后由同一工作流的后续作业备份。也可在 `main` 手动运行 [backup-nix-cache](../.github/workflows/backup-nix-cache.yml)。迁移已有数据库前在部署工作流内直接执行同一 `actions/backup`，只有密文附件成功上传后才能继续。三条路径都在 `nixcache-operations` 组内运行，备份作业仅需读取工具与获取 OIDC 身份。Worker 的 `NIXCACHE_BACKUP_WORKFLOW_REFS` 绑定本仓库 `main` 的 `gc-nix-cache.yml`、`backup-nix-cache.yml` 和 `deploy-nix-cache-worker.yml` 完整引用数组。
 
-`nixcache-backup-attempt-<尝试>` 的 `nixcache-backup.enc` 保留 30 天，不含设备授权和归档正文。按[恢复手册](https://github.com/ZihanType/nixcache-oci/blob/v13.0.2/docs/recovery.md)先暂停调度并排空所有任务。在管理员机器执行时间点回退或导入独立备份，所有旧令牌都失效。恢复期间禁止部署或移除 `NIXCACHE_MAINTENANCE`。逐台重签、复核原保留时间和存活闭包、完整验收成功后才能恢复调度。
+`nixcache-backup-attempt-<尝试>` 的 `nixcache-backup.enc` 保留 30 天，不含设备授权和归档正文。按[恢复手册](https://github.com/ZihanType/nixcache-oci/blob/v13.0.3/docs/recovery.md)先暂停调度并排空所有任务。在管理员机器执行时间点回退或导入独立备份，所有旧令牌都失效。恢复期间禁止部署或移除 `NIXCACHE_MAINTENANCE`。逐台重签、复核原保留时间和存活闭包、完整验收成功后才能恢复调度。
 
 ## 工具发行与职责边界
 
-工作流统一引用 `ZihanType/nixcache-oci/actions/<名称>@v13.0.2`。安装器直接下载匹配平台的 `nixcache`，验证 SHA-256 后加入 PATH。本仓库负责构建私有系统、发布和验收，工具仓库负责通用实现与发版。
+工作流统一引用 `ZihanType/nixcache-oci/actions/<名称>@v13.0.3`。安装器直接下载匹配平台的 `nixcache`，验证 SHA-256 后加入 PATH。本仓库负责构建私有系统、发布和验收，工具仓库负责通用实现与发版。
 
 受控 NAR 清单按流式归档上限校验大小，默认 16 GiB；读取清单只检查描述符，不下载归档内容。OCI 配置等缓冲元数据仍保持 64 MiB 上限，避免大于 64 MiB 的构建工具归档在上传复用或 GC 扫描时被误拒绝。
 
@@ -229,8 +229,8 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 ### 升级切换
 
 1. 暂停外部派发和旧调度，排空所有正在运行与排队的旧任务。确认工具仓已完成正式发行、本机 Apple Silicon 校验，并核对公共工作流的固定版本。保持仓库变量 `NIXCACHE_ROLLOUT` 未设置，逐步核实后再开放。禁止重跑旧工作流。
-2. 按[部署手册](https://github.com/ZihanType/nixcache-oci/blob/v13.0.2/docs/operations.md#部署元数据服务)核对原有 D1 名称和 UUID，只有首次接入才建立空库。已有服务升级时若预检识别为空库，立即停止。仅在 `main` 手动运行 [部署工作流](../.github/workflows/deploy-nix-cache-worker.yml)。首次不勾选 `deploy`，检查发行包、同版 SQL、账号、子域、D1 和维护状态。必须确认服务地址为 `https://nixcache-metadata.zihantype-nixcache.workers.dev`。库内已有表但缺少 Worker、维护中或权限无法确认时停止。
-3. 再勾选 `deploy`，已有服务先在同次尝试内密封、上传并核对独立备份。从 v12.0.1 升级时原地应用迁移 0013 至 0020，核实独立修复身份。批量登记出现严重回归时，通过同版工具的 `nixcache reuse-mode single` 逐项登记并回读，不降级 Worker。D1 写权限、无待迁移、预览已关闭、全部绑定匹配、匿名请求返回 401、OIDC 受信备份可读均通过后才能继续。首部署必须读取零条。若部署令牌权限不足，保持停写，在管理员本机使用[同版预检与部署入口](https://github.com/ZihanType/nixcache-oci/blob/v13.0.2/docs/operations.md#本机管理员部署)，再核实线上拒绝匿名读取和受信备份。禁止向普通构建传入管理令牌。
+2. 按[部署手册](https://github.com/ZihanType/nixcache-oci/blob/v13.0.3/docs/operations.md#部署元数据服务)核对原有 D1 名称和 UUID，只有首次接入才建立空库。已有服务升级时若预检识别为空库，立即停止。仅在 `main` 手动运行 [部署工作流](../.github/workflows/deploy-nix-cache-worker.yml)。首次不勾选 `deploy`，检查发行包、同版 SQL、账号、子域、D1 和维护状态。必须确认服务地址为 `https://nixcache-metadata.zihantype-nixcache.workers.dev`。库内已有表但缺少 Worker、维护中或权限无法确认时停止。
+3. 再勾选 `deploy`，已有服务先在同次尝试内密封、上传并核对独立备份。从 v12.0.1 升级时原地应用迁移 0013 至 0020，核实独立修复身份。批量登记出现严重回归时，通过同版工具的 `nixcache reuse-mode single` 逐项登记并回读，不降级 Worker。D1 写权限、无待迁移、预览已关闭、全部绑定匹配、匿名请求返回 401、OIDC 受信备份可读均通过后才能继续。首部署必须读取零条。若部署令牌权限不足，保持停写，在管理员本机使用[同版预检与部署入口](https://github.com/ZihanType/nixcache-oci/blob/v13.0.3/docs/operations.md#本机管理员部署)，再核实线上拒绝匿名读取和受信备份。禁止向普通构建传入管理令牌。
 4. 已有缓存包沿用原目标，不重新初始化。核对私有性、拒绝匿名拉取、生产索引、时间账本及归档引用。首次迁入 D1 的整包删除授权已使用。只有明确要求销毁整个缓存包时才可由管理员单独预览、核对范围并确认。禁止在 CI 中整包删除。
 5. 保持外部派发暂停。将 `NIXCACHE_ROLLOUT` 设为 `acceptance`，只有新包或已明确销毁后需要原名重建时，才在 `main` 手动运行 [init-nix-cache](../.github/workflows/init-nix-cache.yml)。只允许原包名。确认包为 Private、关联和权限正确且匿名拉取遭拒，再让私有配置仓锁定同版清单提交。若私有推送已触发本轮验收，跟踪该次运行，否则手动触发 `prewarm=false`、`verification=full`。
 6. 核实真实 Linux 和 macOS Runner 上全部配置的构建、签名探针和完整运行时闭包验收，确认本机只读设备能通过代理取得已发布内容。任一环节失败时保留已发布内容，修复后重试。全部成功且免费额度足够时才设置 `NIXCACHE_ROLLOUT=enabled` 并恢复外部调度。验收阶段禁止预热、GC 和自动定时操作，手动备份、预检和部署独立可用。
