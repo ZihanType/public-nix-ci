@@ -31,14 +31,14 @@ jobs:
       packages: write
       id-token: write
     steps:
-      - uses: ZihanType/nixcache-oci/actions/install@v13.0.3
+      - uses: ZihanType/nixcache-oci/actions/install@v13.0.4
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           NIXCACHE_OPERATIONS: ${{ runner.temp }}/repair-recovered.private
         run: nixcache snapshot repair-recovered
       - if: always()
         continue-on-error: true
-        uses: ZihanType/nixcache-oci/actions/cost@v13.0.3
+        uses: ZihanType/nixcache-oci/actions/cost@v13.0.4
         with:
           stage: repair-recovered
 
@@ -90,7 +90,7 @@ jobs:
             .id | tostring | select(test("^[1-9][0-9]*$"))' <<<"$list")
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
       - if: steps.evidence.outputs.artifact != ''
-        uses: ZihanType/nixcache-oci/actions/install@v13.0.3
+        uses: ZihanType/nixcache-oci/actions/install@v13.0.4
       - if: steps.evidence.outputs.artifact != ''
         uses: actions/download-artifact@v8
         with:
@@ -113,7 +113,7 @@ jobs:
             --source-run "$SOURCE_RUN" --source-attempt "$SOURCE_ATTEMPT"
       - if: always() && steps.evidence.outputs.artifact != ''
         continue-on-error: true
-        uses: ZihanType/nixcache-oci/actions/cost@v13.0.3
+        uses: ZihanType/nixcache-oci/actions/cost@v13.0.4
         with:
           stage: repair
 
@@ -144,7 +144,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: ZihanType/nixcache-oci/actions/install@v13.0.3
+      - uses: ZihanType/nixcache-oci/actions/install@v13.0.4
       - id: claim
         env:
           NIXCACHE_OPERATIONS: ${{ runner.temp }}/claim.private
@@ -154,7 +154,7 @@ jobs:
         run: node nix-cache/reverify.mjs claim
       - if: always()
         continue-on-error: true
-        uses: ZihanType/nixcache-oci/actions/cost@v13.0.3
+        uses: ZihanType/nixcache-oci/actions/cost@v13.0.4
         with:
           stage: claim
 

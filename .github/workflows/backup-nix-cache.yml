@@ -23,7 +23,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: ZihanType/nixcache-oci/actions/backup@v13.0.3
+      - uses: ZihanType/nixcache-oci/actions/backup@v13.0.4
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           metadata-url: ${{ env.NIXCACHE_METADATA_URL }}

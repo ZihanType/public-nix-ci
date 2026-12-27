@@ -28,7 +28,7 @@ test('初始化、构建、GC、统计共用固定排队锁，同次构建按发
   assert.match(build, /build-nix-cache request=\$\{\{ github.event.client_payload.request_id \|\| github.run_id \}\}/);
   for (const workflow of [init,build,gc,report,read('backup-nix-cache.yml'),read('deploy-nix-cache-worker.yml'),read('repair-nix-cache.yml')]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v13.0.3'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v13.0.4'));
   }
   assert.ok(build.includes('nixcache-oci/actions/capture@') && build.includes('nixcache-oci/actions/finish@'));
   assert.equal(build.match(/public-key: .*env.NIXCACHE_PUBLIC_KEY/g)?.length,5);
@@ -237,7 +237,7 @@ test('部署仅限 main 的独立手动工作流，预检、同轮备份、迁�
   assert.match(deploy, /actions: read[\s\S]+id-token: write/);
   assert.doesNotMatch(deploy, /packages:|NIX_SIGNING_KEY|PRIVATE_REPO_ACCESS_TOKEN|wrangler|checkout@/i);
   const [inspect, backup, update] = deploy.split(/      - id: (?:backup|deploy)\n/);
-  assert.match(inspect, /id: inspect[\s\S]+actions\/worker@v13\.0\.3[\s\S]+operation: inspect/);
+  assert.match(inspect, /id: inspect[\s\S]+actions\/worker@v13\.0\.4[\s\S]+operation: inspect/);
   assert.match(backup, /inputs.deploy && steps.inspect.outputs.fresh == 'false'[\s\S]+actions\/backup@/);
   assert.match(update, /inputs.deploy && .*steps.backup.outcome == 'success'[\s\S]+operation: deploy/);
   assert.match(update, /backup-id: .*steps.backup.outputs.artifact-id/);
