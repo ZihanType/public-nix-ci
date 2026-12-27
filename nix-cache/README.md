@@ -306,6 +306,14 @@ macOS 系统构建固定使用 `macos-26`，目标为 `aarch64-darwin`。Runner 
 
 消费者回归由 `node --test nix-cache/tests/*.test.mjs` 执行，覆盖私有输入、平台和构建配置、工作流约束、发布和验收。依赖 Nix 的用例在安装了 Nix 的 Runner 上运行。通用的回执校验、代理清理与排队、上传计量、统计、回环 GHCR、Worker 与本地 D1 的发布及回收验证随工具发行。生产闭包由每轮构建的独立任务验收。
 
+### 冷构建工作流本地演练
+
+`node --test nix-cache/tests/cold-target.test.mjs` 按 [ADR-0023](docs/adr/0023-measure-rebuilds-without-clearing-production.md) 演练两个冷构建目标。仅使用本地模拟的创建回执和服务回读，不安装线上工作流，不申请真实令牌，也不执行生产 GC。工具仓的 `bash test/test-e2e.sh` 另用真实 Nix、临时 Worker、D1 和回环归档核对每一份正文和受控清单的来源。
+
+1. [目标检查](cold-target.mjs)从固定提交和锁文件校验作业输入，限定独立手动工作流。以场景和运行号命名 Worker、D1 及写入目标。B 使用全新的私有包。A 使用独立临时写入层，仅可按摘要读取模拟生产归档。
+2. 先确认同名资源不存在，独占创建并记录身份，再通过独立回读核对账户、数据库 ID、Worker 绑定和归属。首次构建要求索引为空、归档只含初始化标记、包为私有且拒绝匿名读取。两个平台使用相同的外部源和本轮私有索引。额外私有入口、本机私有残留和旧回执都阻止放行。
+3. 受信作业单独保存创建记录。重试须复核原记录，单列为重试，不能充当首轮冷样本。清理前重新核对整组资源，仅按核实过的身份删除。创建记录缺失、不完整或归属变化时停止并保留现状。演练结果不计入生产每日完整验收。
+
 术语见 [GLOSSARY.md](./GLOSSARY.md)，关键取舍见 [ADR](./docs/adr/)。
 
 - 统计临时错误恢复与故障定位验收（实现 `d920c9d`）：[远端消费者回归](https://github.com/ZihanType/public-nix-ci/actions/runs/48239448750)共 78 项，75 项通过、3 项按环境跳过、0 失败；[生产只读统计](https://github.com/ZihanType/public-nix-ci/actions/runs/48239544901)扫描 3904 个版本，可核算占用 12.94 GB，`complete=true`、无问题或故障详情、分类合计一致，检查注解为零。原失败报告丢失了底层异常，具体原因不能追认；修复后的统计同时覆盖有限恢复与最终故障定位，完整记录见 [修复 spec](../.scratch/ghcr-inventory-recovery/spec.md)。
