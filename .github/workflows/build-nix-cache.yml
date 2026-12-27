@@ -331,7 +331,7 @@ jobs:
         run: node nix-cache/publication.mjs
       - name: 核对回执并统一续期
         id: finish
-        if: always() && steps.receipts.outcome == 'success'
+        if: "!cancelled() && steps.receipts.outcome == 'success'"
         uses: ZihanType/nixcache-oci/actions/finish@v12.0.1
         with:
           repo: ${{ env.NIXCACHE_REPO }}
@@ -342,7 +342,7 @@ jobs:
           systems: ${{ steps.receipts.outputs.systems }}
           receipt-attempts: ${{ steps.receipts.outputs.attempts }}
       - name: 取消或无法核实来源时仍关闭本轮授权
-        if: always() && steps.receipts.outcome != 'success'
+        if: always() && (cancelled() || steps.receipts.outcome != 'success')
         uses: ZihanType/nixcache-oci/actions/finish@v12.0.1
         with:
           repo: ${{ env.NIXCACHE_REPO }}

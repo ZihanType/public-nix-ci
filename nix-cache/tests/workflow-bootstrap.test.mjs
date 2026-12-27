@@ -130,6 +130,10 @@ test('构建失败仍可上传和验收，保护诊断、保留失败且不放�
   assert.match(build,/id: build[\s\S]*continue-on-error: true[\s\S]*failed-build\.json[\s\S]*actions\/capture@/);
   assert.match(build,/actions\/capture@[\s\S]*已保存部分构建回执[\s\S]*保留原构建失败[\s\S]*run: exit 1[\s\S]*保存加密构建诊断/);
   assert.match(publish,/if: "always\(\) && needs\.validate-runtime\.result == 'success'/);
+  const steps = publish.split(/^      - /m).filter(s => s.includes('nixcache-oci/actions/finish@'));
+  const guard = close => steps.find(s => s.includes('close-only:') === close).match(/if: (.+)/)[1];
+  assert.match(guard(false), /!cancelled\(\) && steps\.receipts\.outcome == 'success'/);
+  assert.match(guard(true), /cancelled\(\) \|\| steps\.receipts\.outcome != 'success'/);
   assert.match(publish,/id-token: write/);
   assert.match(publish,/packages: read/);
   assert.doesNotMatch(publish,/NIX_SIGNING_KEY|packages: write/);
