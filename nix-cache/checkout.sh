@@ -3,13 +3,15 @@
 set -euo pipefail
 umask 077
 exec >/dev/null 2>&1
-target=refs/heads/main
-if [[ -f "$RUNNER_TEMP/input-id" ]]; then
-  target=$(cut -d- -f1 "$RUNNER_TEMP/input-id")
-  [[ "$target" =~ ^[0-9a-f]{40}$ ]]
-elif [[ "$GITHUB_EVENT_NAME" == repository_dispatch ]]; then
-  target=$(jq -er '.client_payload.commit_sha' "$GITHUB_EVENT_PATH")
-  [[ "$target" =~ ^[0-9a-f]{40}$ ]]
+if [[ -f "$RUNNER_TEMP/input-id" || "$GITHUB_EVENT_NAME" == repository_dispatch ]]; then
+  if [[ -f "$RUNNER_TEMP/input-id" ]]; then
+    target=$(cut -d- -f1 "$RUNNER_TEMP/input-id")
+  else
+    target=$(jq -er '.client_payload.commit_sha' "$GITHUB_EVENT_PATH")
+  fi
+  [[ "$target" =~ ^[0-9a-f]{40}$ ]] || exit 1
+else
+  target=refs/heads/main
 fi
 header=$(printf 'x-access-token:%s' "${PRIVATE_REPO_ACCESS_TOKEN:?}" | base64 | tr -d '\n')
 unset PRIVATE_REPO_ACCESS_TOKEN

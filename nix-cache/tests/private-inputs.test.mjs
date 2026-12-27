@@ -59,10 +59,16 @@ test('检出拒绝不合法的派发提交，公开输出不含输入或凭据',
   const event = join(opts.cwd,'event.json');
   writeFileSync(event, JSON.stringify({client_payload:{commit_sha:'untrusted-private-value'}}));
   Object.assign(opts.env, {GITHUB_EVENT_NAME:'repository_dispatch', GITHUB_EVENT_PATH:event,
-    PRIVATE_REPO_ACCESS_TOKEN:'private-test-token'});
+    // 输入拒绝逻辑即使退化也不得访问远端或触发系统凭据查询。
+    GIT_ALLOW_PROTOCOL:'file', PRIVATE_REPO_ACCESS_TOKEN:'private-test-token'});
   const result = spawnSync('bash',[script('checkout.sh')],opts);
   assert.notEqual(result.status,0);
   assert.equal(result.stdout + result.stderr,'');
+  assert.ok(!existsSync(join(opts.cwd,'.git')));
+  writeFileSync(join(opts.cwd,'input-id'), 'untrusted-private-value');
+  const retry = spawnSync('bash',[script('checkout.sh')],opts);
+  assert.notEqual(retry.status,0);
+  assert.equal(retry.stdout + retry.stderr,'');
   assert.ok(!existsSync(join(opts.cwd,'.git')));
 });
 
