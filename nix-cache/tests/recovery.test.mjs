@@ -21,3 +21,16 @@ test('不恢复手动取消、过期、其他工作流或非主分支的运行',
   for (const extra of [{conclusion:'cancelled'},{path:'other'},{status:'queued'},{run_attempt:2},{head_branch:'other'},{event:'pull_request'}])
     assert.equal(isRecoverable({...run,...extra},1),false);
 });
+
+test('仅忽略因容量不足而显式保留的汇总失败，发布或验收有误仍不恢复', () => {
+  const summary = {name:'核对平台回执并统一续期',run_attempt:1,conclusion:'failure',steps:[
+    {name:'汇总发布结果',conclusion:'success'},
+    {name:'保留托管 Runner 容量不足导致的整轮失败',conclusion:'failure'},
+  ]};
+  assert.deepEqual(retryTargets([job,summary],1,annotations),[17]);
+  for (const failed of [
+    {...summary,steps:[{name:'汇总发布结果',conclusion:'failure'}]},
+    {...summary,steps:[...summary.steps,{name:'其他错误',conclusion:'failure'}]},
+    {...summary,name:'按原始快照验收缓存'},
+  ]) assert.deepEqual(retryTargets([job,failed],1,annotations),[]);
+});

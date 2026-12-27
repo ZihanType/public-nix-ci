@@ -60,7 +60,7 @@ test('缺少已保存的回执、其他步骤失败、任务取消、重复或�
   const previous = [job(darwin,complete),job(linux,partial)];
   const next = job(linux,partial,2);
   for (const invalid of [
-    {...next,steps:[]}, {...next,conclusion:'cancelled'}, {...next,status:'in_progress'},
+    {...next,conclusion:'cancelled'}, {...next,status:'in_progress'},
     {...next,steps:[...next.steps,step(complete)]},
     {...next,steps:[...next.steps,step('验证私有提交及锁文件','failure')]},
     {...next,steps:[...next.steps,step(capture,'failure')]},
@@ -99,7 +99,7 @@ test('短时查询错误和未完成记录可稍后再查，始终缺少作业�
   const first = job(linux,complete), second = job(darwin,partial);
   const pauses = [];
   let calls = 0;
-  const jobs = await readJobs(systems,()=>{
+  const jobs = await readJobs(systems,1,()=>{
     if (++calls === 1) throw Error('临时不可用');
     if (calls === 2) return [{jobs:[first]}];
     if (calls === 3) return [{jobs:[first,{...second,status:'in_progress'}]}];
@@ -107,7 +107,7 @@ test('短时查询错误和未完成记录可稍后再查，始终缺少作业�
   },ms=>pauses.push(ms));
   assert.deepEqual(jobs,[first,second]);
   assert.equal(pauses.length,3);
-  await assert.rejects(readJobs(systems,()=>[{jobs:[first]}],()=>{}),/未能取得完整/);
+  await assert.rejects(readJobs(systems,1,()=>[{jobs:[first]}],()=>{}),/未能取得完整/);
 });
 
 test('重跑构建成功但上传失败，不退回此平台的旧回执，另一平台继续验收', () => {
@@ -119,4 +119,41 @@ test('重跑构建成功但上传失败，不退回此平台的旧回执，另�
   assert.equal(result.complete,false);
   assert.equal(result.round,2);
   assert.match(result.summary,/x86_64-linux .*成功.*失败.*无回执/);
+});
+
+test('重跑记录暂缺时不能沿用旧平台回执，未就绪超时也要拒绝', async () => {
+  const first = job(linux,complete), other = job(darwin,complete);
+  const partial = [first,other,{...other,run_attempt:2}];
+  const rerun = {...job(linux,complete,2),conclusion:'failure',steps:[first.steps[0],step(capture,'failure')]};
+  let ready = false;
+  const jobs = await readJobs(systems,2,()=>[{jobs: ready ? [...partial,rerun] : partial}],()=>{ ready = true; });
+  assert.deepEqual(publication(systems,jobs,2).attempts,{[darwin]:1});
+  await assert.rejects(readJobs(systems,2,()=>[{jobs:partial}],()=>{}),/未能取得完整/);
+});
+
+test('已分配的作业在回执标记前中断，保留其他有效平台且不倒取上轮附件', () => {
+  const previous = job(linux,complete), other = job(darwin,complete);
+  for (const conclusion of ['failure','timed_out','cancelled']) {
+    for (const steps of [[],[previous.steps[0]],[previous.steps[0],step(capture)]]) {
+      const interrupted = {...job(linux,complete,2),conclusion,steps};
+      const selected = publication(systems,[previous,other,{...other,run_attempt:2},interrupted],2);
+      assert.deepEqual(selected.attempts,{[darwin]:1});
+      assert.equal(selected.complete,false);
+      assert.equal(selected.round,2);
+    }
+  }
+});
+
+test('汇总只将已证实的纯 Runner 容量缺口交给调度恢复，整轮仍不完整', () => {
+  const missing = system => ({...job(system,empty),runner_id:0,runner_name:'',steps:[],conclusion:'failure'});
+  const annotations = () => [
+    {message:'The job was not acquired by Runner of type hosted even after multiple attempts'},
+    {message:'Due to capacity constraints, jobs targeting hosted runners may experience longer queue times.'},
+  ];
+  for (const [left,capacityOnly] of [[missing(linux),true],[job(linux,complete),true],[job(linux,partial),false],
+      [{...job(linux,partial),steps:[]},false]]) {
+    const result = publication(systems,[left,missing(darwin)],1,annotations);
+    assert.equal(result.capacityOnly,capacityOnly);
+    assert.equal(result.complete,false);
+  }
 });

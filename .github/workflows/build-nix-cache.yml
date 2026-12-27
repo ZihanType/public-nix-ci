@@ -344,13 +344,24 @@ jobs:
           reason: ${{ steps.policy.outputs.reason }}
           systems: ${{ env.SYSTEMS }}
       - name: 汇总发布结果
+        id: summary
         if: "!cancelled()"
         env:
+          CAPACITY_ONLY: ${{ steps.receipts.outputs.capacity-only }}
+          EXPECTED: ${{ steps.receipts.outputs.systems }}
+          FINISH_FAILED: ${{ steps.finish.outputs.failed }}
           RESULT: ${{ steps.freeze.outcome }}
           FAILED: ${{ steps.freeze.outputs.failed }}
           COMPLETE: ${{ steps.freeze.outputs.complete }}
           SYSTEMS: ${{ steps.freeze.outputs.systems }}
         run: |
+          if [[ "$CAPACITY_ONLY" == true && "$FINISH_FAILED" == false ]] &&
+             { [[ -z "$EXPECTED" && "$RESULT" == skipped ]] ||
+               [[ -n "$SYSTEMS" && "$RESULT" == success && "$FAILED" == false && "$COMPLETE" == false ]]; }; then
+            echo '托管 Runner 容量不足，已核对其余平台，整轮保持失败。' >> "$GITHUB_STEP_SUMMARY"
+            echo 'capacity=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$RESULT" != success || -z "$SYSTEMS" ]]; then
             echo '本轮没有可核实的验收快照。已发布产物仍然可读，无法恢复材料时请重新构建。' >> "$GITHUB_STEP_SUMMARY"
             exit 1
@@ -361,6 +372,9 @@ jobs:
             exit 1
           fi
           echo '全部平台构建成功，发布回执核验通过。' >> "$GITHUB_STEP_SUMMARY"
+      - name: 保留托管 Runner 容量不足导致的整轮失败
+        if: steps.summary.outputs.capacity == 'true'
+        run: exit 1
 
   verify-publication:
     name: 按原始快照验收缓存

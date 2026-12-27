@@ -18,7 +18,14 @@ export function retryTargets(jobs, attempt, annotations) {
   const targets = [];
   for (const job of jobs) {
     if (['success','skipped'].includes(job.conclusion) || job.name === '评估构建调度恢复') continue;
-    if (job.run_attempt !== attempt || !capacityFailure(job,annotations)) return [];
+    if (job.run_attempt !== attempt) return [];
+    // 发布汇总只为维持整轮失败而单独标记容量缺口，仍要独立复核每个 Build 注解。
+    if (job.name === '核对平台回执并统一续期' && job.conclusion === 'failure' && Array.isArray(job.steps)) {
+      const failed = job.steps.filter(s => !['success','skipped'].includes(s.conclusion));
+      if (failed.length === 1 && failed[0].name === '保留托管 Runner 容量不足导致的整轮失败' &&
+          failed[0].conclusion === 'failure' && job.steps.some(s => s.name === '汇总发布结果' && s.conclusion === 'success')) continue;
+    }
+    if (!capacityFailure(job,annotations)) return [];
     targets.push(job.id);
   }
   return targets;
