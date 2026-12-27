@@ -13,9 +13,9 @@ test('独立修复、手动灾备复核和领取均按本次运行保存匿名�
   for (const stage of ['repair','repair-recovered','claim']) {
     const job = source.split('\n  '+stage+':\n')[1]?.split(/\n  [\w-]+:\n/)[0];
     assert.ok(job,stage);
-    assert.match(job,/uses: ZihanType\/nixcache-oci\/actions\/install@v13\.0\.0/);
+    assert.match(job,/uses: ZihanType\/nixcache-oci\/actions\/install@v13\.0\.1/);
     assert.ok(job.includes('NIXCACHE_OPERATIONS: ${{ runner.temp }}/'+stage+'.private'));
-    assert.match(job,/if: always\(\)[^\n]*\n +continue-on-error: true\n +uses: ZihanType\/nixcache-oci\/actions\/cost@v13\.0\.0/);
+    assert.match(job,/if: always\(\)[^\n]*\n +continue-on-error: true\n +uses: ZihanType\/nixcache-oci\/actions\/cost@v13\.0\.1/);
     assert.ok(job.includes('stage: '+stage+'\n'));
     if (stage === 'claim') assert.doesNotMatch(job,/packages: write/);
     if (stage === 'repair-recovered') {
@@ -49,7 +49,7 @@ test('只有独立修复工作流在原构建结束后排队复核，验收不�
   assert.doesNotMatch(dispatch, /id-token:|packages:|secrets\.|nixcache-oci/);
   assert.match(repair, /workflow_run:\n    workflows: \[build-nix-cache\]\n    types: \[completed\]\n    branches: \[main\]/);
   assert.match(repair, /id-token: write/);
-  assert.match(repair, /uses: ZihanType\/nixcache-oci\/actions\/install@v13\.0\.0/);
+  assert.match(repair, /uses: ZihanType\/nixcache-oci\/actions\/install@v13\.0\.1/);
   assert.match(repair, /nixcache snapshot repair/);
   assert.match(repair, /packages: write/);
   assert.doesNotMatch(repair, /checkout@|SIGNING_KEY|CLOUDFLARE|actions: write/);
