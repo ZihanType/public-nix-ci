@@ -42,7 +42,7 @@
 
 D1 是可变元数据的唯一权威来源。GHCR 只保留归档和受控清单。
 
-按[存储格式变更流程](0013-rebuild-only-for-storage-format-changes.md)原名重建。本次切换到 D1 如需清空旧缓存，已获一次性授权整包删除 `ghcr.io/zihantype/public-nix-ci-private/nix-cache`，无需再次询问。实际切换时先只读预览，核对完整包名和归属，无法核实时停止，缓存已空则跳过删除。普通初始化、构建、发布和 GC 均不得触发整包删除。
+首次迁入 D1 时沿用[当时的重建流程](0013-rebuild-only-for-storage-format-changes.md)，该次整包删除授权已使用。后续升级按 [ADR-0022](0022-preserve-archives-during-metadata-migration.md) 保留可复用归档。普通初始化、构建、发布和 GC 均不得触发整包删除。
 
 按原名初始化时只写无私有信息的标记。用浏览器核对目标包的可见性，若为公开且页面允许修改，先设为私有。GitHub [可见性文档](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)提示公开后可能无法转回私有。必须确认原名包为私有且匿名拉取被拒绝后才允许上传私有内容，无法确认时停止。
 

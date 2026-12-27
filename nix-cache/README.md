@@ -27,7 +27,7 @@
 | NC-19 | 定位非构建耗时 | 发布和 GC 日志显示各阶段耗时、缓存命中、传输调用及重试/显式等待；保持默认 JSON 输出和存储占用 Summary 精简 |
 | NC-20 | 独立执行每日维护 | GC 北京时间每天 03:17、存储统计每天 04:17 自动触发，分别支持手动运行；GC 默认最多删除 1000 个版本，两者不依赖构建成功或彼此完成 |
 | NC-21 | 每个缓存包只需初始化一次 | 新包通过手动工作流初始化。重复运行保留现有索引与账本。日常构建直接调度各平台，编译前读不到索引就停止并提示排查 |
-| NC-22 | 仅存储格式变化时清空旧包、原名重建 | 管理员预览并单独确认删包。原名初始化后重新发布，逐平台验收完整闭包和签名探针，再恢复调度 |
+| NC-22 | 元数据升级保留可复用归档 | 优先迁移 D1，核实索引、账本及归档引用。只有明确要求销毁整个缓存包时才允许单独预览和确认删除 |
 
 旧个人 Cachix 已清空，私有 GHCR 迁移及两个系统的完整闭包验收已完成。日常流程不再读写旧个人 Cachix；其他已配置的第三方缓存仍可补充依赖。一次性迁移、历史元数据修复和独立临时诊断入口已退役。
 
@@ -207,20 +207,20 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 
 ## 升级与故障恢复
 
-当前版本的生产索引、引用和上传时间仅由 Rust Worker 与 D1 管理。按 [ADR-0013](./docs/adr/0013-rebuild-only-for-storage-format-changes.md)，存储格式不变的补丁更新保留原包。已切换到 D1 的环境升级到 v12.0.1 时无需删包或重新初始化。以下原名重建步骤仅适用于从旧 GHCR 索引首次切换，保留旧云资源。整包删除包含所有平台和无标签版本，删除后需修复新版并完成重建。
+按 [ADR-0022](./docs/adr/0022-preserve-archives-during-metadata-migration.md)，升级时优先迁移 D1，保留 GHCR 已有归档及受控清单。无法直接迁移时保留原库，暂停 GC，先准备可信备份的转换方案或由受信构建重新登记产物。核实跨平台引用和可用性后再恢复 GC。
 
 ### 升级切换
 
 1. 暂停外部派发和旧调度，排空所有正在运行与排队的旧任务。确认工具仓已完成正式发行、本机 Apple Silicon 校验，并核对公共工作流的固定版本。保持仓库变量 `NIXCACHE_ROLLOUT` 未设置，逐步核实后再开放。禁止重跑旧工作流。
 2. 按[部署手册](https://github.com/ZihanType/nixcache-oci/blob/v12.0.1/docs/operations.md#部署元数据服务)单独建立同名空 D1，配置实际 UUID。仅在 `main` 手动运行 [部署工作流](../.github/workflows/deploy-nix-cache-worker.yml)。首次不勾选 `deploy`，检查发行包、同版 SQL、账号、子域、D1 和维护状态。必须确认新服务地址为 `https://nixcache-metadata.zihantype-nixcache.workers.dev`。库内已有表但缺少 Worker、维护中或权限无法确认时停止。
 3. 再勾选 `deploy`，已有服务先在同次尝试内上传独立备份。D1 写权限、无待迁移、预览已关闭、全部绑定匹配、匿名请求返回 401、OIDC 受信备份可读均通过后才能继续。首部署必须读取零条。若部署令牌权限不足，保持停写，在管理员本机使用[同版预检与部署入口](https://github.com/ZihanType/nixcache-oci/blob/v12.0.1/docs/operations.md#本机管理员部署)，再核实线上拒绝匿名读取和受信备份。禁止向普通构建传入管理令牌。
-4. 仅在[核实一次性授权范围](https://github.com/ZihanType/nixcache-oci/blob/v12.0.1/docs/operations.md#从旧版切换)后，由管理员本机执行 `nixcache delete-package --repo zihantype/public-nix-ci-private --dry-run`，逐项核对目标 `ghcr.io/zihantype/public-nix-ci-private/nix-cache`、包 ID、归属、可见性、全部版本和标签。预览为空则跳过删除，未授权、范围不清或目标变动时停止。确需重建时以当次确认值一次性执行 `nixcache delete-package --repo zihantype/public-nix-ci-private --confirm "$confirmation"` 并核实删除。不得在 CI 删除整包。
-5. 保持外部派发暂停。将 `NIXCACHE_ROLLOUT` 设为 `acceptance`，在 `main` 手动运行 [init-nix-cache](../.github/workflows/init-nix-cache.yml)。只允许原包名。确认包为 Private、关联和权限正确且匿名拉取遭拒，再让私有配置仓锁定同版清单提交。若私有推送已触发本轮验收，跟踪该次运行，否则手动触发 `prewarm=false`、`verification=full`。
+4. 已有缓存包沿用原目标，不重新初始化。核对私有性、拒绝匿名拉取、生产索引、时间账本及归档引用。首次迁入 D1 的整包删除授权已使用。只有明确要求销毁整个缓存包时才可由管理员单独预览、核对范围并确认。禁止在 CI 中整包删除。
+5. 保持外部派发暂停。将 `NIXCACHE_ROLLOUT` 设为 `acceptance`，只有新包或已明确销毁后需要原名重建时，才在 `main` 手动运行 [init-nix-cache](../.github/workflows/init-nix-cache.yml)。只允许原包名。确认包为 Private、关联和权限正确且匿名拉取遭拒，再让私有配置仓锁定同版清单提交。若私有推送已触发本轮验收，跟踪该次运行，否则手动触发 `prewarm=false`、`verification=full`。
 6. 核实真实 Linux 和 macOS Runner 上全部配置的构建、签名探针和完整运行时闭包验收，确认本机只读设备能通过代理取得已发布内容。任一环节失败时保留已发布内容，修复后重试。全部成功且免费额度足够时才设置 `NIXCACHE_ROLLOUT=enabled` 并恢复外部调度。验收阶段禁止预热、GC 和自动定时操作，手动备份、预检和部署独立可用。
 
 ### 验收记录
 
-将本地交付门禁与真实生产验收分开保存。交付记录包含三仓提交、发行清单和版本、SHA-256 校验、本机 Apple Silicon、临时 D1 迁移及回环测试结果。禁止为测试创建线上包或颁发设备令牌。生产记录另外保存部署、备份、初始化和构建的运行链接，以及 Worker 绑定复核、包权限、各平台闭包和本机只读结果。私有标识、路径和明细仅放在受保护的记录中。
+将本地交付门禁与真实生产验收分开保存。交付记录包含三仓提交、发行清单和版本、SHA-256 校验、本机 Apple Silicon、临时 D1 迁移及回环测试结果。日常测试不创建线上包或颁发设备令牌。仅在[取消付费前的完全冷启动验收](docs/adr/0023-measure-rebuilds-without-clearing-production.md)中允许为本次测量创建临时私有包，仍不发放设备令牌或清空生产缓存。生产记录另外保存部署、备份、初始化和构建的运行链接，以及 Worker 绑定复核、包权限、各平台闭包和本机只读结果。私有标识、路径和明细仅放在受保护的记录中。
 
 每个平台和尝试独立填表。按相同输入、用途及初始缓存状态比较，单独区分构建前命中、同轮跨机复制、重跑复用和未知。缺失样本填“未知”。先核实账户及项目的 UTC 日用量，再根据实测调整批量和并发并以相同条件复测。
 
