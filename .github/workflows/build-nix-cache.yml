@@ -223,6 +223,8 @@ jobs:
 
       - name: 启动 Runner 内的 GHCR 读取代理与后台上传
         id: ghcr-proxy
+        env:
+          NIXCACHE_BUILD_TARGETS_SHA256_FILE: ${{ runner.temp }}/build-targets.sha256
         uses: ZihanType/nixcache-oci/actions/proxy@v12.0.1
         with:
           operation: start

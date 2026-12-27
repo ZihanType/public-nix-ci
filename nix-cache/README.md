@@ -294,11 +294,11 @@ macOS 系统构建固定使用 `macos-26`，目标为 `aarch64-darwin`。Runner 
 
 ## 构建通知接入
 
-使用支持[构建通知](docs/adr/0021-publish-ready-outputs-during-build.md)的工具发行版时，在恢复本轮输入并安装 Nix 后通过 `private-run.sh` 运行 `node build-systems.mjs register`。该命令在本地预演平台的所有目标，向 `$RUNNER_TEMP/build-targets.json` 写入选定输出、派生路径、缓存仓库、平台、输入和运行尝试。原始构建信息只保存在 Runner。
+使用支持[构建通知](docs/adr/0021-publish-ready-outputs-during-build.md)的工具发行版时，在恢复本轮输入并安装 Nix 后通过 `private-run.sh` 运行 `node build-systems.mjs register`。该命令只枚举本平台的实例名，统一由 Nix 在一次离线预演中求值派生及其选定输出。任一选定配置求值失败时停止登记。清单 `$RUNNER_TEMP/build-targets.json` 包含选定输出、派生路径、缓存仓库、平台、输入和运行尝试。清单摘要 `build-targets.sha256` 与公开计划需要过滤的私有名称 `build-instances.json` 只保存在 Runner 私有目录。
 
-启动代理时给 `actions/proxy` 传入上述文件作为 `build-targets`，另传 `$RUNNER_TEMP/input-id` 作为 `input-id-file`。代理设置 `NIXCACHE_BUILD_SESSION` 后，`build-systems.mjs build` 会核对登记上下文并使用该会话的构建后钩子。仍然只执行一次实际构建，共享本机已有的依赖。复用统计的构建前基线只查询平台目标图，不能据此授予发布权限。
+启动代理时给 `actions/proxy` 传入清单作为 `build-targets`，另传 `$RUNNER_TEMP/input-id` 作为 `input-id-file`。通过 `NIXCACHE_BUILD_TARGETS_SHA256_FILE` 传递摘要文件路径。配套的代理核对清单摘要、登记上下文和本机派生图，设置 `NIXCACHE_BUILD_SESSION`。构建步骤再次核对本机提交、锁文件、登记上下文和清单摘要，然后以清单中明确选定的派生和输出启动一次实际构建。多个配置共享本机依赖，构建失败时继续使用同一份目标图。
 
-启用 `NIXCACHE_OBSERVE` 时，登记阶段在 Runner 临时目录保存 `registration.json`，记录开始、平台求值完成及目标清单写成的时刻。`reuse-evidence.json` 单列本地依赖遍历起点、实际 Nix 子进程开始与退出时刻以及退出码。等待标准流关闭后再写文件，退出后的解析时间仍计入收尾。两个文件只供配套的缓存工具采样，不能用它们授权发布。
+启用 `NIXCACHE_OBSERVE` 时，登记阶段在 Runner 临时目录保存 `registration.json`，记录开始、平台求值完成及目标清单写成的时刻。构建步骤直接读取代理会话的 `preparation.json` 取得本轮目标图在构建前已有的本机路径，缺失时标未知。`reuse-evidence.json` 同时保存 Nix 复制事件、实际子进程开始与退出时刻及退出码。等待标准流关闭后再写文件，退出后的解析时间仍计入收尾。观测文件不能授权发布。
 
 上传量和 Cloudflare 报告完成后，使用已有 Jobs API 结果计算本次尝试的整轮耗时，在 Summary 和 `nixcache-timing-attempt-*` 中显示。每个平台排队取该作业创建到 Runner 开始的差。并行用时从最早一个平台开始到最后一个完成，其后串行阶段包括跨作业调度等待。整轮从第一个实际作业开始至报告采样，排除工作流起跑前的排队。当前报告以采样时刻截止，过往报告以实际作业完成时间截止。排队可能与另一平台执行重叠，不能逐项相加。重跑时按作业名称与原始执行起止时间排除沿用项，缺失时间标未知。计量失败只告警。
 

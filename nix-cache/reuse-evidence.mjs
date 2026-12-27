@@ -31,12 +31,15 @@ export function copyEvents(port = process.env.NIXCACHE_PORT ?? '37515') {
 
 export function reuseEvidence(dir, derivations) {
   const events = copyEvents();
-  const traversalAtMs = Date.now();
+  const session = process.env.NIXCACHE_BUILD_SESSION;
+  const traversalAtMs = session ? undefined : Date.now();
   let before;
   try {
-    // 只统计本轮目标图中已实现的依赖，此处的观测记录不授予发布权限。
-    before = execFileSync('nix-store',['--query','--requisites','--include-outputs',...derivations],{encoding:'utf8',maxBuffer:64*1024*1024,
-      stdio:['ignore','pipe','inherit']}).split('\n').filter(Boolean);
+    // 有会话时由工具 Action 合并本轮基线，避免工作流依赖私有格式或事后重复遍历。
+    if (!session) {
+      before = execFileSync('nix-store',['--query','--requisites','--include-outputs',...derivations],{encoding:'utf8',maxBuffer:64*1024*1024,
+        stdio:['ignore','pipe','inherit']}).split('\n').filter(Boolean);
+    }
   } catch { /* 缺失基线时不能把所有路径计作新增 */ }
   const startedAtMs = Date.now();
   return {line:events.line,finish(finishedAtMs,status){

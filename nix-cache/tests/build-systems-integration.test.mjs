@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,14 +14,19 @@ test('从真实 flake 发现平台，一次构建跨管理器同名的两个配�
     mkdirSync(cwd);
     const env = {
       ...process.env, RUNNER_TEMP: directory, GITHUB_OUTPUT: join(directory, 'outputs'),
+      // 测试固定本地锁文件。预热工作流的回归步骤不持有生产密封密钥。
+      NIXCACHE_PREWARM: 'false',
       NIXCACHE_BUILD_FILE: join(directory, 'build.json'),
       NIX_CONFIG: (process.env.NIX_CONFIG || '') + '\nexperimental-features = nix-command flakes\nsandbox = false\nsubstituters =\n',
     };
+    delete env.NIXCACHE_LOCK_KEY;
     const run = (command, args) => execFileSync(command, args, { cwd, env, encoding: 'utf8' });
     const script = (name, ...args) => run(process.execPath, [fileURLToPath(new URL('../' + name + '.mjs', import.meta.url)), ...args]);
     // 只为此次集成测试打开构建日志，分别统计 nix build 调用和共享 derivation 实际执行次数。
     env.REAL_NIX = run('sh', ['-c', 'command -v nix']).trim();
     writeFileSync(join(directory, 'nix'), `#!/bin/sh
+# 登记后只保留派生构建能力，不能重新向 flake 索取已经登记的目标。
+if [ "$1" = eval ] && [ -n "$NIXCACHE_BUILD_SESSION" ]; then exit 90; fi
 if [ "$1" = build ]; then
   echo nixcache-build-invoked >&2
   exec "$REAL_NIX" "$@" --print-build-logs
@@ -47,18 +52,30 @@ exec "$REAL_NIX" "$@"
           inherit name shared;
           system = "${system}";
           builder = "/bin/sh";
-          args = [ "-c" "printf %s $shared > $out" ];
+          outputs = if name == "cache-one" then [ "out" "dev" ] else [ "out" ];
+          args = [ "-c" "printf %s $shared > $out; if test -n \\"$dev\\"; then echo headers > $dev; fi" ];
         };
-      in { ci.builds = {
-        ${system} = {
-          nixos."same.host" = item "cache-one";
-          system-manager."same.host" = item "cache-two";
+      in {
+        configurationInstances.fixture.definition = { primaryUser.name = "private-user"; outputName = "same.host"; };
+        ci.builds = {
+          ${system} = {
+            nixos."same.host" = (item "cache-one") // { meta.outputsToInstall = [ "out" "dev" ]; };
+            system-manager."same.host" = item "cache-two";
+          };
+          ${system === 'x86_64-linux' ? 'aarch64-darwin' : 'x86_64-linux'}.home-manager = builtins.listToAttrs (builtins.genList
+            (i: { name = "elsewhere-\${toString i}"; value = throw "发现阶段不允许求值系统配置"; }) 8);
+          empty.nixos = { };
         };
-        ${system === 'x86_64-linux' ? 'aarch64-darwin' : 'x86_64-linux'}.home-manager = builtins.listToAttrs (builtins.genList
-          (i: { name = "elsewhere-\${toString i}"; value = throw "发现阶段不允许求值系统配置"; }) 8);
-        empty.nixos = { };
-      }; };
+      };
     }`);
+    const lock = join(cwd,'flake.lock');
+    const emptyLock = JSON.stringify({version:7, root:'root', nodes:{root:{}}});
+    writeFileSync(lock, emptyLock);
+    run('git',['init','--quiet']);
+    const commit = () => run('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+      'commit','--no-gpg-sign','--quiet','--allow-empty','-m','fixture']);
+    run('git',['add','flake.nix','flake.lock']);
+    commit();
     script('build-systems', 'plan');
     const output = readFileSync(env.GITHUB_OUTPUT, 'utf8');
     assert.doesNotMatch(output, /same\.host|elsewhere|nixos|system-manager|home-manager/);
@@ -66,19 +83,23 @@ exec "$REAL_NIX" "$@"
     // 从同一批配置登记可复核的选定输出。构建钩子运行在 daemon 身份下，
     // 只检查构建通知的公开结果，不给它额外的凭据或 Runner 环境。
     Object.assign(env, { GITHUB_RUN_ID:'921', GITHUB_RUN_ATTEMPT:'3', NIXCACHE_REPO:'fixture/cache' });
-    writeFileSync(join(directory, 'input-id'), 'private-version', { mode:0o600 });
+    script('lock-file','save');
+    assert.ok(!existsSync(join(directory,'flake.lock.enc')));
+    const inputId = readFileSync(join(directory,'input-id'),'utf8');
     env.NIXCACHE_OBSERVE = 'true';
     const log = script('build-systems', 'register');
     const registration = JSON.parse(readFileSync(join(directory,'registration.json')));
     assert.ok(registration.startedAtMs <= registration.evaluatedAtMs &&
       registration.evaluatedAtMs <= registration.finishedAtMs);
-    assert.doesNotMatch(log, /private-version|cache-one|same\.host|nix\/store/);
+    assert.doesNotMatch(log, /private-user|cache-one|same\.host|nix\/store/);
+    assert.ok(!log.includes(inputId));
     const registered = JSON.parse(readFileSync(join(directory, 'build-targets.json')));
     assert.deepEqual({...registered, targets:undefined}, {
-      runId:'921', runAttempt:'3', repo:'fixture/cache', inputId:'private-version', system, targets:undefined,
+      runId:'921', runAttempt:'3', repo:'fixture/cache', inputId, system, targets:undefined,
     });
     assert.equal(registered.targets.length, 2);
-    assert.ok(registered.targets.every(item => item.drvPath.endsWith('.drv') && Object.keys(item.outputs).join() === 'out'));
+    assert.ok(registered.targets.every(item => item.drvPath.endsWith('.drv')));
+    assert.deepEqual(registered.targets.map(t=>Object.keys(t.outputs).sort().join(',')).sort(), ['dev,out','out']);
     const session = env.NIXCACHE_BUILD_SESSION = join(directory, 'session');
     mkdirSync(session, { mode:0o700 });
     const hook = join(session, 'post-build-hook');
@@ -86,25 +107,49 @@ exec "$REAL_NIX" "$@"
 printf '%s\\n' "$OUT_PATHS" >> "${session}/notified"
 `, { mode:0o700 });
     writeFileSync(join(session, 'hook'), hook);
-    const stale = spawnSync(process.execPath, [
-      fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build',
-    ], { cwd, env:{...env,GITHUB_RUN_ATTEMPT:'4'}, encoding:'utf8' });
-    assert.notEqual(stale.status, 0);
-    assert.doesNotMatch(stale.stderr, /nixcache-build-invoked|private-version|cache-one|same\.host/);
-    delete env.NIXCACHE_OBSERVE;
+    const reject = overrides => {
+      const stale = spawnSync(process.execPath, [
+        fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build',
+      ], { cwd, env:{...env,...overrides}, encoding:'utf8' });
+      assert.notEqual(stale.status, 0);
+      assert.doesNotMatch(stale.stderr, /nixcache-build-invoked|private-user|cache-one|same\.host/);
+    };
+    reject({GITHUB_RUN_ATTEMPT:'4'});
+    reject({NIXCACHE_SYSTEM:'other'});
+    writeFileSync(lock,emptyLock+'\n');
+    reject();
+    writeFileSync(lock,emptyLock);
+    commit();
+    reject();
+    run('git',['checkout','--quiet','--detach','HEAD^']);
+    const manifest = join(directory,'build-targets.json');
+    writeFileSync(manifest, JSON.stringify({...registered, targets:registered.targets.slice(1)}));
+    reject();
+    writeFileSync(manifest, JSON.stringify(registered));
+    // 会话已经准备就绪。工作流只收集复制活动，不自行解析或重算代理的基线。
+    const unavailable = join(directory,'nix-store');
+    writeFileSync(unavailable,'#!/bin/sh\nexit 90\n',{mode:0o755});
     const build = spawnSync(process.execPath, [
-      fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build',
-    ], { cwd, env, encoding: 'utf8' });
+      fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build', '--live',
+    ], { cwd, env, encoding: 'utf8', stdio: ['ignore','pipe','pipe','pipe'] });
+    rmSync(unavailable);
     assert.equal(build.status, 0, build.stderr);
+    assert.doesNotMatch(build.output[3], /private-user|same\.host|nix\/store/);
+    const observed = JSON.parse(readFileSync(join(directory,'reuse-evidence.json')));
+    assert.equal(observed.before, undefined);
+    assert.deepEqual(observed.copies, {});
     assert.equal(build.stderr.split('nixcache-build-invoked').length - 1, 1, build.stderr);
     const marker = 'nixcache-built-' + directory.split('/').pop();
     assert.equal(build.stderr.split(marker).length - 1, 1, build.stderr);
+    console.log('登记耗时',registration.finishedAtMs-registration.startedAtMs,'ms，求值耗时',registration.evaluatedAtMs-registration.startedAtMs,'ms');
     const roots = JSON.parse(readFileSync(env.NIXCACHE_BUILD_FILE)).map(item => item.outputs.out);
     assert.equal(roots.length, 2);
     assert.equal(new Set(roots).size, 2);
     assert.deepEqual(registered.targets, JSON.parse(readFileSync(env.NIXCACHE_BUILD_FILE)));
     const [one, two] = roots.map(path => readFileSync(path, 'utf8'));
-    assert.deepEqual(readFileSync(join(session, 'notified'), 'utf8').trim().split('\n').sort(), [one,...roots].sort());
+    const dev = registered.targets.find(t=>t.outputs.dev).outputs.dev;
+    assert.equal(readFileSync(dev,'utf8').trim(),'headers');
+    assert.deepEqual(readFileSync(join(session, 'notified'), 'utf8').trim().split(/\s+/).sort(), [one,...roots,dev].sort());
     delete env.NIXCACHE_BUILD_SESSION;
     assert.equal(one, two);
     assert.match(one, /-shared-nixcache-dep$/);
@@ -135,5 +180,20 @@ printf '%s\\n' "$OUT_PATHS" >> "${session}/notified"
     assert.equal(evidence.status, 1);
     assert.ok(evidence.traversalAtMs >= registration.finishedAtMs &&
       evidence.traversalAtMs <= evidence.startedAtMs && evidence.startedAtMs <= evidence.finishedAtMs);
+
+    // 另一次尝试中选中的分支求值失败，不能删掉它继续登记其他配置。
+    const broken = env.RUNNER_TEMP = join(directory,'broken');
+    mkdirSync(broken);
+    writeFileSync(join(cwd,'flake.nix'), original.replace('item "cache-two"','throw "bad target"'));
+    run('git',['add','flake.nix']);
+    commit();
+    script('lock-file','save');
+    env.GITHUB_RUN_ATTEMPT = '4';
+    const failedRegistration = spawnSync(process.execPath, [
+      fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'register',
+    ], {cwd,env,encoding:'utf8'});
+    assert.notEqual(failedRegistration.status, 0);
+    assert.equal(JSON.parse(readFileSync(join(broken,'registration.json'))).success, false);
+    assert.ok(!existsSync(join(broken,'build-targets.json')));
   } finally { rmSync(directory, { recursive:true, force:true }); }
 });

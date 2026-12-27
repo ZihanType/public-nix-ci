@@ -204,6 +204,7 @@ test('只有本轮目标登记后才能启用 CI 后台上传，捕获时排空�
   assert.match(job, /^      id-token: write$/m);
   assert.match(job, /^      packages: write$/m);
   assert.match(start, /build-targets: .*runner.temp.*\/build-targets\.json/);
+  assert.match(start, /NIXCACHE_BUILD_TARGETS_SHA256_FILE: .*runner.temp.*\/build-targets\.sha256/);
   assert.match(start, /input-id-file: .*runner.temp.*\/input-id/);
   assert.match(start, /metadata-url: .*NIXCACHE_METADATA_URL/);
   assert.match(start, /signing-key: .*secrets\.NIX_SIGNING_KEY/);
