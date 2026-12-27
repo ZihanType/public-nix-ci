@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export function copyEvents() {
+export function copyEvents(port = process.env.NIXCACHE_PORT ?? '37515') {
+  const proxy = 'http://127.0.0.1:' + port;
   const pending = new Map(), copies = Object.create(null);
   function line(raw, emit) {
     if (!raw.startsWith('@nix ')) return;
@@ -16,8 +17,8 @@ export function copyEvents() {
     if (event.action === 'start' && event.type === 100 && Array.isArray(event.fields)) {
       const [path,source,destination] = event.fields;
       if (typeof path !== 'string' || !path.startsWith('/nix/store/') ||
-          !/^https?:\/\//.test(source) || !['local','daemon','auto',''].includes(destination)) return;
-      pending.set(event.id,{path,kind:/^http:\/\/127\.0\.0\.1:37515\/?$/.test(source)?'proxy':'external'});
+          !/^https?:\/\//.test(source) || !['local','local://','daemon','daemon://','auto',''].includes(destination)) return;
+      pending.set(event.id,{path,kind:source.replace(/\/$/, '') === proxy?'proxy':'external'});
     }
     if (event.action === 'stop' && pending.has(event.id)) {
       const {path,kind} = pending.get(event.id);
@@ -36,9 +37,10 @@ export function reuseEvidence(dir, derivations) {
     before = execFileSync('nix-store',['--query','--requisites','--include-outputs',...derivations],{encoding:'utf8',maxBuffer:64*1024*1024,
       stdio:['ignore','pipe','inherit']}).split('\n').filter(Boolean);
   } catch { /* 缺失基线时不能把所有路径计作新增 */ }
+  const startedAtMs = Date.now();
   return {line:events.line,finish(){
     try {
-      writeFileSync(join(dir,'reuse-evidence.json'), JSON.stringify({before,copies:events.copies}),{mode:0o600});
+      writeFileSync(join(dir,'reuse-evidence.json'), JSON.stringify({before,copies:events.copies,startedAtMs,finishedAtMs:Date.now()}),{mode:0o600});
     } catch { /* 捕获步骤发现缺失时统一告警 */ }
   }};
 }

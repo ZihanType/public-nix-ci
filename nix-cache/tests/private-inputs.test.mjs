@@ -149,7 +149,9 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
   assert.doesNotMatch(web + other, /private|diagnostic|\/nix\/store|result/);
   assert.equal(existsSync(summary), false);
   assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'build.json'))), [{private:'result'}]);
-  assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'reuse-evidence.json'))), {
+  const {startedAtMs,finishedAtMs,...evidence} = JSON.parse(readFileSync(join(cwd, 'reuse-evidence.json')));
+  assert.ok(Number.isSafeInteger(startedAtMs) && finishedAtMs >= startedAtMs && finishedAtMs <= Date.now());
+  assert.deepEqual(evidence, {
     before: ['/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-local'],
     copies: {'/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-private':'proxy'},
   });
