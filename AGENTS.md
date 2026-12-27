@@ -1,3 +1,8 @@
+## Agent 执行要求
+
+1. 文档和注释使用中文。
+2. 允许将多个提交压缩为几个原子提交。
+
 ## Agent skills
 
 ### Issue tracker
