@@ -89,7 +89,7 @@ jobs:
         with:
           node-version: '26'
 
-      - uses: ZihanType/nixcache-oci/actions/install@v12.0.0
+      - uses: ZihanType/nixcache-oci/actions/install@v12.0.1
       - name: 检出本轮私有输入
         env:
           PRIVATE_REPO_ACCESS_TOKEN: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
@@ -185,7 +185,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
-      - uses: ZihanType/nixcache-oci/actions/install@v12.0.0
+      - uses: ZihanType/nixcache-oci/actions/install@v12.0.1
       - name: 取回本轮加密输入
         uses: actions/download-artifact@v8
         with:
@@ -223,7 +223,7 @@ jobs:
 
       - name: 启动 Runner 内的 GHCR 读取代理与后台上传
         id: ghcr-proxy
-        uses: ZihanType/nixcache-oci/actions/proxy@v12.0.0
+        uses: ZihanType/nixcache-oci/actions/proxy@v12.0.1
         with:
           operation: start
           repo: ${{ env.NIXCACHE_REPO }}
@@ -253,7 +253,7 @@ jobs:
       # 已启动的代理排空通知、补齐登记范围并自行创建探针，签名密钥只交付一次。
       - name: 上传运行时及构建依赖并生成回执
         id: capture
-        uses: ZihanType/nixcache-oci/actions/capture@v12.0.0
+        uses: ZihanType/nixcache-oci/actions/capture@v12.0.1
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           system: ${{ env.NIXCACHE_SYSTEM }}
@@ -272,7 +272,7 @@ jobs:
         run: echo '本平台构建失败，没有已实现的产物。' >> "$GITHUB_STEP_SUMMARY"
       - name: 停止 Runner 内的 GHCR 读取代理
         if: always() && steps.ghcr-proxy.outcome == 'success'
-        uses: ZihanType/nixcache-oci/actions/proxy@v12.0.0
+        uses: ZihanType/nixcache-oci/actions/proxy@v12.0.1
         with:
           operation: stop
       - name: 保存本次尝试的上传计量
@@ -330,7 +330,7 @@ jobs:
       - name: 核对回执并统一续期
         id: finish
         if: always() && steps.receipts.outcome == 'success'
-        uses: ZihanType/nixcache-oci/actions/finish@v12.0.0
+        uses: ZihanType/nixcache-oci/actions/finish@v12.0.1
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
@@ -341,7 +341,7 @@ jobs:
           receipt-attempts: ${{ steps.receipts.outputs.attempts }}
       - name: 取消或无法核实来源时仍关闭本轮授权
         if: always() && steps.receipts.outcome != 'success'
-        uses: ZihanType/nixcache-oci/actions/finish@v12.0.0
+        uses: ZihanType/nixcache-oci/actions/finish@v12.0.1
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
@@ -363,7 +363,7 @@ jobs:
         if: >-
           !cancelled() && steps.finish.outcome == 'success' &&
           (steps.finish.outputs.retry == 'true' || steps.policy.outcome == 'success')
-        uses: ZihanType/nixcache-oci/actions/freeze@v12.0.0
+        uses: ZihanType/nixcache-oci/actions/freeze@v12.0.1
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
@@ -419,10 +419,10 @@ jobs:
       id-token: write
     steps:
       - uses: cachix/install-nix-action@v32
-      - uses: ZihanType/nixcache-oci/actions/install@v12.0.0
+      - uses: ZihanType/nixcache-oci/actions/install@v12.0.1
       - name: 核对原快照、探针与归档 · ${{ needs.publish-index.outputs.verification }}
         id: verify
-        uses: ZihanType/nixcache-oci/actions/verify@v12.0.0
+        uses: ZihanType/nixcache-oci/actions/verify@v12.0.1
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
@@ -451,13 +451,13 @@ jobs:
       actions: read
     steps:
       - name: 在 Summary 汇总各次尝试的实际上传量
-        uses: ZihanType/nixcache-oci/actions/report@v12.0.0
+        uses: ZihanType/nixcache-oci/actions/report@v12.0.1
         continue-on-error: true
         with:
           kind: metrics
           build-prefix: Build
       - name: 记录本轮和 UTC 当日的 Cloudflare 用量
-        uses: ZihanType/nixcache-oci/actions/report@v12.0.0
+        uses: ZihanType/nixcache-oci/actions/report@v12.0.1
         continue-on-error: true
         with:
           measure-round: 'true'
