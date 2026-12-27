@@ -21,7 +21,7 @@ permissions:
   checks: read
 jobs:
   recover:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (vars.NIXCACHE_ROLLOUT == 'enabled' || vars.NIXCACHE_ROLLOUT == 'acceptance')
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:

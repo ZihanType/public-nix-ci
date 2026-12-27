@@ -40,16 +40,18 @@ test('只重跑发布或验收时沿用原编号，重跑失败平台生成新�
   assert.equal(next.complete,true);
 });
 
-test('重跑没有新产物时保留原快照，不能删减原计划的平台后沿用同一编号', () => {
+test('重跑没有新产物仍选取其余有效回执，按实际构建轮次冻结新快照', () => {
   const first = job(linux,complete), failed = job(darwin,partial);
   const copy = {...first,id:21,run_attempt:2};
   const jobs = [first,failed,copy,job(darwin,empty,2)];
   const result = publication(systems,jobs,2);
-  assert.equal(result.systems,'');
-  assert.deepEqual(result.attempts,{});
+  assert.equal(result.systems,linux);
+  assert.equal(result.round,2);
+  assert.deepEqual(result.attempts,{[linux]:1});
   assert.equal(result.complete,false);
   const retry = publication(systems,[...jobs,{...copy,id:31,run_attempt:3}],3);
-  assert.equal(retry.systems,'');
+  assert.equal(retry.systems,linux);
+  assert.equal(retry.round,2);
   const next = publication(systems,[...jobs,job(linux,partial,3)],3);
   assert.deepEqual(next.attempts,{[linux]:3});
 });
@@ -106,4 +108,15 @@ test('短时查询错误和未完成记录可稍后再查，始终缺少作业�
   assert.deepEqual(jobs,[first,second]);
   assert.equal(pauses.length,3);
   await assert.rejects(readJobs(systems,()=>[{jobs:[first]}],()=>{}),/未能取得完整/);
+});
+
+test('重跑构建成功但上传失败，不退回此平台的旧回执，另一平台继续验收', () => {
+  const rerun = job(linux,complete,2);
+  rerun.conclusion = 'failure';
+  rerun.steps = [rerun.steps[0],step(capture,'failure')];
+  const result = publication(systems,[job(linux,complete),job(darwin,complete),rerun],2);
+  assert.deepEqual(result.attempts,{[darwin]:1});
+  assert.equal(result.complete,false);
+  assert.equal(result.round,2);
+  assert.match(result.summary,/x86_64-linux .*成功.*失败.*无回执/);
 });

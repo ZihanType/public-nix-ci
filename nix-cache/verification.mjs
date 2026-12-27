@@ -1,4 +1,4 @@
-// ADR-0018。发布前选择验收级别，重跑时以加密发布计划为准。
+// ADR-0018、ADR-0021。只在首次冻结前选择验收级别，只读重试沿用加密快照。
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { appendFileSync } from 'node:fs';

@@ -15,9 +15,11 @@ concurrency:
 env:
   NIXCACHE_REQUIRE_PRIVATE: 'true'
   NIXCACHE_REPO: zihantype/public-nix-ci-private
+  NIXCACHE_METADATA_URL: https://nixcache-metadata.zihantype-nixcache.workers.dev
 
 jobs:
   report-cache:
+    if: &report-enabled github.ref == 'refs/heads/main' && (vars.NIXCACHE_ROLLOUT == 'enabled' || (vars.NIXCACHE_ROLLOUT == 'acceptance' && github.event_name == 'workflow_dispatch'))
     name: GHCR 存储占用报告
     runs-on: ubuntu-latest
     # 49569654495 用 25 分 35 秒耗尽 30000 次请求。按双倍预算留出核验和保存报告的时间。
@@ -25,11 +27,30 @@ jobs:
     permissions:
       contents: read
       packages: read
+      id-token: write
     steps:
       - name: 在 Summary 展示 GHCR 可核算占用
-        uses: ZihanType/nixcache-oci/actions/report@v11.1.0
+        uses: ZihanType/nixcache-oci/actions/report@v12.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           kind: inventory
+          metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
           artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           request-budget: '60000'
+
+  report-usage:
+    if: *report-enabled
+    name: Cloudflare 用量报告
+    runs-on: ubuntu-latest
+    # 统计请求每次最多 30 秒，给分页、安装和上传部分结果留出余量，避免长期占用维护锁。
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: 核对账户和项目的 Cloudflare 用量
+        uses: ZihanType/nixcache-oci/actions/report@v12.0.0
+        with:
+          kind: usage
+          analytics-token: ${{ secrets.NIXCACHE_ANALYTICS_TOKEN }}
+          account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          database-id: ${{ vars.NIXCACHE_D1_ID }}

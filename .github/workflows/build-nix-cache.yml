@@ -33,11 +33,13 @@ env:
   NIXCACHE_PREWARM: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.prewarm) }}
   NIXCACHE_REQUIRE_PRIVATE: 'true'
   NIXCACHE_REPO: zihantype/public-nix-ci-private
+  NIXCACHE_METADATA_URL: https://nixcache-metadata.zihantype-nixcache.workers.dev
   # 第一步生成的专用公钥；对应私钥只保存在 NIX_SIGNING_KEY Secret 中。
   NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
 
 jobs:
   validate-runtime:
+    if: github.event_name != 'schedule' || (github.ref == 'refs/heads/main' && vars.NIXCACHE_ROLLOUT == 'enabled')
     name: 检查缓存边界并发现构建平台
     outputs:
       targets: ${{ steps.plan.outputs.targets }}
@@ -45,12 +47,21 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: 核对上线阶段，拒绝未开放的手动请求和跨仓调度
+        if: >-
+          github.ref != 'refs/heads/main' ||
+          !(vars.NIXCACHE_ROLLOUT == 'enabled' ||
+            (vars.NIXCACHE_ROLLOUT == 'acceptance' && !inputs.prewarm &&
+              (github.event_name == 'repository_dispatch' || github.event_name == 'workflow_dispatch')))
+        run: |
+          echo "::error::当前阶段不接受此构建请求"
+          exit 1
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
 
-      - uses: ZihanType/nixcache-oci/actions/install@v11.1.0
+      - uses: ZihanType/nixcache-oci/actions/install@v12.0.0
       - name: 检出本轮私有输入
         env:
           PRIVATE_REPO_ACCESS_TOKEN: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
@@ -114,6 +125,7 @@ jobs:
       actions: read
       contents: read
       packages: write
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -143,7 +155,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
-      - uses: ZihanType/nixcache-oci/actions/install@v11.1.0
+      - uses: ZihanType/nixcache-oci/actions/install@v12.0.0
       - name: 取回本轮加密输入
         uses: actions/download-artifact@v8
         with:
@@ -174,12 +186,22 @@ jobs:
             keep-derivations = true
             keep-outputs = true
 
-      - name: 启动 Runner 内的 GHCR 读取代理
+      - name: 登记本轮平台构建目标与选定输出
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: bash "$RUNNER_TEMP/public-ci/nix-cache/private-run.sh" register node "$RUNNER_TEMP/public-ci/nix-cache/build-systems.mjs" register
+
+      - name: 启动 Runner 内的 GHCR 读取代理与后台上传
         id: ghcr-proxy
-        uses: ZihanType/nixcache-oci/actions/proxy@v11.1.0
+        uses: ZihanType/nixcache-oci/actions/proxy@v12.0.0
         with:
           operation: start
           repo: ${{ env.NIXCACHE_REPO }}
+          metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
+          public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
+          input-id-file: ${{ runner.temp }}/input-id
+          build-targets: ${{ runner.temp }}/build-targets.json
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           upstream: https://cache.nixos.org
 
       - name: 构建本平台全部配置并显示构建和下载计划
@@ -198,40 +220,16 @@ jobs:
           test -s "$RUNNER_TEMP/failed-build.json"
           mv "$RUNNER_TEMP/failed-build.json" "$RUNNER_TEMP/build.json"
 
-      # 每次运行生成一个独立的小产物，验证真实上传，确保已有闭包命中缓存时仍可验证真实上传。
-      - name: 创建当前构建平台的缓存验证产物
-        env:
-          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
-          NIXCACHE_PROBE_EXPR: |
-            let
-              flake = builtins.getFlake ("path:" + builtins.getEnv "GITHUB_WORKSPACE");
-              pkgs = import flake.inputs.nixpkgs { system = builtins.getEnv "NIXCACHE_SYSTEM"; };
-            in
-            pkgs.runCommand "nixcache-probe" {
-              buildRun = builtins.getEnv "GITHUB_RUN_ID" + "." + builtins.getEnv "GITHUB_RUN_ATTEMPT";
-              targetSystem = builtins.getEnv "NIXCACHE_SYSTEM";
-            } ''
-              printf '%s %s\n' "$targetSystem" "$buildRun" > "$out"
-            ''
-        run: |
-          bash "$RUNNER_TEMP/public-ci/nix-cache/private-run.sh" probe nix build --impure --expr "$NIXCACHE_PROBE_EXPR" --out-link ./result-nixcache-probe
-
+      # 已启动的代理排空通知、补齐登记范围并自行创建探针，签名密钥只交付一次。
       - name: 上传运行时及构建依赖并生成回执
         id: capture
-        uses: ZihanType/nixcache-oci/actions/capture@v11.1.0
+        uses: ZihanType/nixcache-oci/actions/capture@v12.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           system: ${{ env.NIXCACHE_SYSTEM }}
           artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
-          public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           input-id-file: ${{ runner.temp }}/input-id
           build-json: ${{ runner.temp }}/build.json
-          capture-mode: build-closure
-          # 仅带第三方签名的依赖通过官方验签和内容核对后免上传。
-          check-official-cache: 'true'
-          probe: ./result-nixcache-probe
-          metrics: 'true'
 
       - name: 已保存完整构建回执
         if: steps.build.outcome == 'success' && steps.capture.outputs.result == 'complete'
@@ -244,9 +242,18 @@ jobs:
         run: echo '本平台构建失败，没有已实现的产物。' >> "$GITHUB_STEP_SUMMARY"
       - name: 停止 Runner 内的 GHCR 读取代理
         if: always() && steps.ghcr-proxy.outcome == 'success'
-        uses: ZihanType/nixcache-oci/actions/proxy@v11.1.0
+        uses: ZihanType/nixcache-oci/actions/proxy@v12.0.0
         with:
           operation: stop
+      - name: 保存本次尝试的上传计量
+        if: always() && steps.ghcr-proxy.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-upload-build-${{ matrix.target.system }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nixcache-uploads/stream.jsonl
+          retention-days: 7
+          if-no-files-found: warn
       - name: 保留原构建失败
         if: "!cancelled() && steps.build.outcome == 'failure'"
         run: exit 1
@@ -261,20 +268,23 @@ jobs:
 
   publish-index:
     timeout-minutes: 90
-    name: 发布 OCI 缓存索引
+    name: 核对平台回执并统一续期
     needs: [validate-runtime, build-cache]
-    if: "!cancelled() && needs.validate-runtime.result == 'success' && needs.build-cache.result != 'skipped'"
+    if: "always() && needs.validate-runtime.result == 'success' && needs.build-cache.result != 'skipped'"
     outputs:
-      verification: ${{ steps.publish.outputs.verification }}
-      systems: ${{ steps.receipts.outputs.systems }}
-      attempts: ${{ steps.receipts.outputs.attempts }}
-      complete: ${{ steps.receipts.outputs.complete }}
+      round: ${{ steps.freeze.outputs.round }}
+      verification: ${{ steps.freeze.outputs.level }}
+      systems: ${{ steps.freeze.outcome == 'success' && steps.freeze.outputs.systems || '' }}
+      attempts: ${{ steps.freeze.outputs.attempts }}
+      complete: ${{ steps.freeze.outputs.complete }}
+      frozen-at: ${{ steps.freeze.outputs.frozen-at }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
       checks: read
-      packages: write
+      packages: read
+      id-token: write
     env:
       SYSTEMS: ${{ join(fromJSON(needs.validate-runtime.outputs.targets).*.system, ',') }}
     steps:
@@ -287,69 +297,94 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node nix-cache/publication.mjs
-      - name: 安装 Nix
-        if: steps.receipts.outputs.systems != ''
-        uses: cachix/install-nix-action@v32
-
+      - name: 核对回执并统一续期
+        id: finish
+        if: always() && steps.receipts.outcome == 'success'
+        uses: ZihanType/nixcache-oci/actions/finish@v12.0.0
+        with:
+          repo: ${{ env.NIXCACHE_REPO }}
+          metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
+          round: ${{ steps.receipts.outputs.round }}
+          systems: ${{ steps.receipts.outputs.systems }}
+          receipt-attempts: ${{ steps.receipts.outputs.attempts }}
+      - name: 取消或无法核实来源时仍关闭本轮授权
+        if: always() && steps.receipts.outcome != 'success'
+        uses: ZihanType/nixcache-oci/actions/finish@v12.0.0
+        with:
+          repo: ${{ env.NIXCACHE_REPO }}
+          metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
+          round: ${{ github.run_attempt }}
+          systems: ''
+          receipt-attempts: '{}'
+          close-only: 'true'
       - name: 核对完整验收记录
-        if: steps.receipts.outputs.systems != ''
+        if: "!cancelled() && steps.finish.outputs.systems != '' && steps.finish.outputs.retry != 'true'"
         id: policy
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUESTED_VERIFICATION: ${{ inputs.verification || 'auto' }}
+          REQUESTED_VERIFICATION: ${{ vars.NIXCACHE_ROLLOUT == 'acceptance' && 'full' || inputs.verification || 'auto' }}
         run: node nix-cache/verification.mjs
-      - name: 统一发布生产索引
-        if: steps.receipts.outputs.systems != ''
-        id: publish
-        uses: ZihanType/nixcache-oci/actions/promote@v11.1.0
+      - name: 冻结验收快照或只读恢复原范围
+        id: freeze
+        if: >-
+          !cancelled() && steps.finish.outcome == 'success' &&
+          (steps.finish.outputs.retry == 'true' || steps.policy.outcome == 'success')
+        uses: ZihanType/nixcache-oci/actions/freeze@v12.0.0
         with:
-          verification-reason: ${{ steps.policy.outputs.reason }}
           repo: ${{ env.NIXCACHE_REPO }}
-          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
           public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
-          publish-job: 发布 OCI 缓存索引
-          systems: ${{ steps.receipts.outputs.systems }}
-          receipt-attempts: ${{ steps.receipts.outputs.attempts }}
-          metrics: 'true'
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          round: ${{ steps.receipts.outputs.round }}
+          retry: ${{ steps.finish.outputs.retry }}
+          reason: ${{ steps.policy.outputs.reason }}
+          systems: ${{ env.SYSTEMS }}
       - name: 汇总发布结果
         if: "!cancelled()"
         env:
-          RESULT: ${{ steps.publish.outcome }}
-          COMPLETE: ${{ steps.receipts.outputs.complete }}
-          SELECTED: ${{ steps.receipts.outcome }}
-          SYSTEMS: ${{ steps.receipts.outputs.systems }}
+          RESULT: ${{ steps.freeze.outcome }}
+          FAILED: ${{ steps.freeze.outputs.failed }}
+          COMPLETE: ${{ steps.freeze.outputs.complete }}
+          SYSTEMS: ${{ steps.freeze.outputs.systems }}
         run: |
-          message='发布失败，未确认可验收的快照。'
-          if [[ "$RESULT" == success && "$COMPLETE" == true ]]; then
-            message='全部平台的缓存已发布。'
-          elif [[ "$RESULT" == success ]]; then
-            message='已完成部分发布，原构建仍失败。'
-          elif [[ "$SELECTED" == success && -z "$SYSTEMS" ]]; then
-            message='本轮构建没有新回执，保留原快照，跳过验收。'
+          if [[ "$RESULT" != success || -z "$SYSTEMS" ]]; then
+            echo '本轮没有可核实的验收快照。已发布产物仍然可读，无法恢复材料时请重新构建。' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
-          printf '### 发布结果\n\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+          echo "本轮验收平台为 $SYSTEMS。已发布产物保持可读。" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$FAILED" != false || "$COMPLETE" != true ]]; then
+            echo '构建、发布或回执核验未全部成功。继续验收有效回执，整轮保持失败。' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo '全部平台构建成功，发布回执核验通过。' >> "$GITHUB_STEP_SUMMARY"
 
   verify-publication:
     name: 按原始快照验收缓存
     needs: [validate-runtime, publish-index]
-    if: "!cancelled() && needs.publish-index.result == 'success' && needs.publish-index.outputs.systems != ''"
+    if: "!cancelled() && needs.publish-index.outputs.systems != ''"
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
       actions: read
       packages: read
+      id-token: write
     steps:
       - uses: cachix/install-nix-action@v32
-      - uses: ZihanType/nixcache-oci/actions/install@v11.1.0
+      - uses: ZihanType/nixcache-oci/actions/install@v12.0.0
       - name: 核对原快照、探针与归档 · ${{ needs.publish-index.outputs.verification }}
         id: verify
-        uses: ZihanType/nixcache-oci/actions/verify@v11.1.0
+        uses: ZihanType/nixcache-oci/actions/verify@v12.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
-          systems: ${{ needs.publish-index.outputs.systems }}
+          metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
+          round: ${{ needs.publish-index.outputs.round }}
           receipt-attempts: ${{ needs.publish-index.outputs.attempts }}
       - name: 全平台完整验收通过
         if: needs.publish-index.outputs.complete == 'true' && needs.publish-index.outputs.verification == 'full'
@@ -359,11 +394,11 @@ jobs:
         run: echo '部分发布验收通过，仅覆盖本次已发布的产物，不计入首次或每日完整验收。' >> "$GITHUB_STEP_SUMMARY"
       - name: 记录验收失败
         if: failure() && steps.verify.outcome != 'success'
-        run: echo '原快照验收失败，已提交的缓存仍然生效。' >> "$GITHUB_STEP_SUMMARY"
+        run: echo '原快照验收失败，已发布产物仍然可读。快照过期或原始材料丢失时请重新构建。' >> "$GITHUB_STEP_SUMMARY"
 
   report-uploads:
     name: 本次构建实际上传量
-    needs: [validate-runtime, build-cache, publish-index]
+    needs: [validate-runtime, build-cache, publish-index, verify-publication]
     if: always() && !cancelled() && needs.validate-runtime.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -372,12 +407,20 @@ jobs:
       actions: read
     steps:
       - name: 在 Summary 汇总各次尝试的实际上传量
-        uses: ZihanType/nixcache-oci/actions/report@v11.1.0
+        uses: ZihanType/nixcache-oci/actions/report@v12.0.0
         continue-on-error: true
         with:
           kind: metrics
           build-prefix: Build
-          publish-job: 发布 OCI 缓存索引
+      - name: 记录本轮和 UTC 当日的 Cloudflare 用量
+        uses: ZihanType/nixcache-oci/actions/report@v12.0.0
+        continue-on-error: true
+        with:
+          measure-round: 'true'
+          kind: usage
+          analytics-token: ${{ secrets.NIXCACHE_ANALYTICS_TOKEN }}
+          account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          database-id: ${{ vars.NIXCACHE_D1_ID }}
   plan-recovery:
     name: 评估构建调度恢复
     needs: [validate-runtime, build-cache, report-uploads, verify-publication]

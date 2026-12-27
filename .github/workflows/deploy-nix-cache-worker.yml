@@ -1,0 +1,83 @@
+name: deploy-nix-cache-worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: 预检成功后备份、迁移并部署
+        type: boolean
+        default: false
+
+concurrency:
+  group: nixcache-operations
+  queue: max
+  cancel-in-progress: false
+
+env:
+  NIXCACHE_REPO: zihantype/public-nix-ci-private
+  NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+  NIXCACHE_METADATA_URL: https://nixcache-metadata.zihantype-nixcache.workers.dev
+  NIXCACHE_D1_ID: ${{ vars.NIXCACHE_D1_ID }}
+  NIXCACHE_WORKFLOW_REF: ZihanType/public-nix-ci/.github/workflows/build-nix-cache.yml@refs/heads/main
+  NIXCACHE_GC_WORKFLOW_REF: ZihanType/public-nix-ci/.github/workflows/gc-nix-cache.yml@refs/heads/main
+  NIXCACHE_REPORT_WORKFLOW_REF: ZihanType/public-nix-ci/.github/workflows/report-nix-cache.yml@refs/heads/main
+  NIXCACHE_SOURCE_REFS: '[]'
+  NIXCACHE_BACKUP_WORKFLOW_REFS: '["ZihanType/public-nix-ci/.github/workflows/gc-nix-cache.yml@refs/heads/main","ZihanType/public-nix-ci/.github/workflows/backup-nix-cache.yml@refs/heads/main","ZihanType/public-nix-ci/.github/workflows/deploy-nix-cache-worker.yml@refs/heads/main"]'
+
+jobs:
+  worker:
+    if: github.ref == 'refs/heads/main'
+    environment: nixcache-metadata
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - id: inspect
+        name: 核对固定发行版、独立 D1 和现有服务
+        uses: ZihanType/nixcache-oci/actions/worker@v12.0.0
+        with:
+          operation: inspect
+          account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      - id: backup
+        if: inputs.deploy && steps.inspect.outputs.fresh == 'false'
+        name: 在当前尝试内密封并上传迁移前备份
+        uses: ZihanType/nixcache-oci/actions/backup@v12.0.0
+        with:
+          repo: ${{ env.NIXCACHE_REPO }}
+          metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
+          public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+      - id: deploy
+        if: inputs.deploy && (steps.inspect.outputs.fresh == 'true' || steps.backup.outcome == 'success')
+        name: 复核维护和备份状态，迁移并部署
+        uses: ZihanType/nixcache-oci/actions/worker@v12.0.0
+        with:
+          operation: deploy
+          account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          expected-fresh: ${{ steps.inspect.outputs.fresh }}
+          backup-id: ${{ steps.backup.outputs.artifact-id }}
+      - if: inputs.deploy
+        uses: ZihanType/nixcache-oci/actions/install@v12.0.0
+      - name: 验证匿名读取遭拒和受信备份可读
+        if: inputs.deploy
+        env:
+          FRESH: ${{ steps.inspect.outputs.fresh }}
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: |
+          test "${{ steps.deploy.outcome }}" = success
+          # 沿用代理单次只读请求的 30 秒预算，验证线上拒绝匿名读取。
+          status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' \
+            -H 'Content-Type: application/json' \
+            --data "{\"identity\":{\"repo\":\"$NIXCACHE_REPO\"}}" "$NIXCACHE_METADATA_URL/v1/index")
+          test "$status" = 401
+          args=()
+          if [[ "$FRESH" == true ]]; then args+=(--expect-empty); fi
+          nixcache backup --output "$RUNNER_TEMP/deploy-check.enc" "${args[@]}"
+          echo "线上认证、签名与备份读取通过"

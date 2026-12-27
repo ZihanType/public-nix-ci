@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { capacityFailure } from './recovery.mjs';
 
+const capture = '上传运行时及构建依赖并生成回执';
 const complete = '已保存完整构建回执';
 const partial = '已保存部分构建回执';
 const empty = '本平台没有可发布的构建产物';
@@ -24,12 +25,20 @@ function receipt(system, jobs, attempt, annotations) {
     r.completed_at === job.completed_at && r.conclusion === job.conclusion);
   const execution = original.run_attempt;
   assert.ok(Number.isSafeInteger(execution) && execution > 0);
-  if (capacityFailure(job,annotations)) return {execution,state:'未分配到 Runner'};
+  if (capacityFailure(job,annotations)) return {execution,state:'未分配到 Runner | 未执行 | 无回执'};
   assert.ok(job.runner_id > 0 && job.started_at && job.completed_at);
   const passed = name => job.steps.some(s => s.name === name && s.conclusion === 'success');
-  assert.ok(passed('上传运行时及构建依赖并生成回执'));
   const [marker,...others] = [complete,partial,empty].filter(passed);
-  assert.ok(marker && !others.length);
+  // 上传中断或之前的步骤失败时，只排除此平台，不可倒取上一次执行的附件。
+  const captures = job.steps.filter(s => s.name === capture);
+  assert.equal(captures.length,1);
+  if (!marker && job.conclusion === 'failure' &&
+      ['failure','skipped'].includes(captures[0].conclusion)) {
+    const built = passed('仅在取得本轮失败目标和加密诊断后继续捕获') ? '失败' :
+      passed(build) ? '成功' : '未完成';
+    return {execution,state:built+' | 失败 | 无回执'};
+  }
+  assert.ok(marker && !others.length && passed(capture));
   // 拒绝捕获、代理、上传、清理等其他失败。仅允许构建本身及其结尾的失败标记。
   const failed = job.steps.filter(s => s.conclusion === 'failure');
   assert.ok(job.steps.every(s => ['success','skipped','failure'].includes(s.conclusion)));
@@ -41,9 +50,9 @@ function receipt(system, jobs, attempt, annotations) {
       passed('仅在取得本轮失败目标和加密诊断后继续捕获'));
     assert.ok(job.conclusion === 'failure' && failed.some(s => s.name === failure) &&
       failed.every(s => [build,failure].includes(s.name)));
-    if (marker === empty) return {execution,state:'构建失败，无已实现产物'};
+    if (marker === empty) return {execution,state:'失败 | 无已实现产物 | 无回执'};
   }
-  return {execution,state:marker === complete ? '构建成功，回执已保存' : '构建失败，部分回执已保存',
+  return {execution,state:marker === complete ? '成功 | 成功 | 完整' : '失败 | 已发布可用产物 | 完整',
     complete:marker === complete, attempt:execution};
 }
 
@@ -53,11 +62,10 @@ export function publication(systems, jobs, attempt, annotations) {
     assert.match(system,/^[a-z0-9_]+-[a-z0-9_]+$/);
     return {system,...receipt(system,jobs,attempt,annotations)};
   });
-  // 若最新一轮实际构建没有任何新回执，不能拿更早的回执子集覆盖原快照。
-  // 只重跑发布或验收时，所有平台的原始执行编号都保持不变。
-  const latest = Math.max(...results.map(r => r.execution));
-  const received = results.some(r => r.attempt === latest) ? results.filter(r => r.attempt) : [];
+  // 快照轮次跟随实际构建。重跑平台即使没有新回执，也须区分于只读验收重试。
+  const received = results.filter(r => r.attempt);
   return {
+    round: Math.max(...results.map(r => r.execution)),
     systems: received.map(r => r.system).join(','),
     attempts: Object.fromEntries(received.map(r => [r.system,r.attempt])),
     complete: results.every(r => r.complete === true),
@@ -89,9 +97,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const jobs = await readJobs(systems,()=>api('actions/runs/'+env.GITHUB_RUN_ID+'/jobs?filter=all&per_page=100','--paginate','--slurp'));
     const result = publication(systems,jobs,
       Number(env.GITHUB_RUN_ATTEMPT),id=>api('check-runs/'+id+'/annotations?per_page=100'));
-    appendFileSync(env.GITHUB_OUTPUT, 'systems='+result.systems+'\nattempts='+JSON.stringify(result.attempts)+
+    appendFileSync(env.GITHUB_OUTPUT, 'round='+result.round+'\nsystems='+result.systems+'\nattempts='+JSON.stringify(result.attempts)+
       '\ncomplete='+result.complete+'\n');
-    appendFileSync(env.GITHUB_STEP_SUMMARY, '### 构建结果\n\n| 平台 | 结果 |\n|---|---|\n'+result.summary+'\n\n');
+    appendFileSync(env.GITHUB_STEP_SUMMARY, '### 构建结果\n\n| 平台 | 构建 | 产物发布 | 回执 |\n|---|---|---|---|\n'+result.summary+'\n\n');
   } catch {
     console.error('::error::无法核实构建、上传和回执来源，已停止发布。');
     process.exitCode = 1;
