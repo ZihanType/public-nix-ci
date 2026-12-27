@@ -98,6 +98,8 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 
 其他软件更新工作流与 Nix 缓存流程独立维护。
 
+当日免费额度紧张时，可在启用日常调度前将仓库变量 `NIXCACHE_PREWARM_RESUME_AT` 设为下一额度窗口的 UTC 时刻，格式为 `YYYY-MM-DDTHH:mm:ssZ`。仅定时预热检查此变量。排队结束后若仍未到点，跳过平台发现及后续任务，不生成回执，不抵扣首次或每日完整验收。到点后按原定时计划恢复，不补跑。时间格式错误会令检查失败。未设置或删除该变量时照常运行。手动构建与预热、私有派发、调度恢复和独立维护仍按各自的上线条件运行。
+
 定时仅表示触发时间，实际开始取决于调度与互斥队列。部署、备份、初始化、构建、GC 和统计工作流顶层使用同一个固定组名、`queue: max` 和 `cancel-in-progress: false`，不按分支或工作流名拆组，也不重复设置任务级锁。正在初始化、构建、上传、发布、验收、回收或统计时，其他运行排队等待；多个构建之间也会排队，同次构建内的各平台仍并行。队列最多容纳 100 个等待运行，满后新运行被取消；该排队机制见 [GitHub 并发文档](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)。
 
 ## 读取路径与访问边界
@@ -263,6 +265,7 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 | 配置 | 来源 | 用途 |
 | --- | --- | --- |
 | `NIXCACHE_ROLLOUT` | 仓库变量 | 未设置时关闭构建，`acceptance` 仅开放验收，`enabled` 启用日常调度 |
+| `NIXCACHE_PREWARM_RESUME_AT` | 可选仓库变量 | 仅在 `enabled` 时限制[定时预热](#工作流入口)的最早执行时刻 |
 | `CLOUDFLARE_ACCOUNT_ID`、`NIXCACHE_D1_ID` | 仓库变量 | 独立数据库与账号，仅供部署和只读用量统计 |
 | `CLOUDFLARE_API_TOKEN` | 部署 Secret | 仅部署作业传入，建议在 `nixcache-metadata` 环境限制到 `main` |
 | `NIXCACHE_ANALYTICS_TOKEN` | 单独的只读 Secret | Cloudflare 统计，禁止使用部署令牌替代 |

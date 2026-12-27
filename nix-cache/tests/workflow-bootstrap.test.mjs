@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const read = name => readFileSync(new URL('../../.github/workflows/' + name, import.meta.url), 'utf8');
 
@@ -265,4 +268,54 @@ test('上线开关关闭调度，验收阶段强制全量且不预热，初始�
   assert.match(build, /vars.NIXCACHE_ROLLOUT == 'acceptance'[\s\S]+!inputs.prewarm/);
   assert.match(build, /REQUESTED_VERIFICATION: .*vars.NIXCACHE_ROLLOUT == 'acceptance' && 'full'/);
   assert.match(read('gc-nix-cache.yml'), /!cancelled\(\).*schedule.*needs.gc.result != 'skipped'/);
+});
+
+test('仅配置了恢复时刻的定时预热检查 UTC 窗口，到点才发现平台，跳过不产生回执或调度恢复', t => {
+  const workflow = read('build-nix-cache.yml');
+  const [before, after] = workflow.split('\n  validate-runtime:');
+  const guard = before.split('\n  prewarm-window:')[1];
+  assert.ok(guard);
+  const enabled = "github.ref == 'refs/heads/main' && vars.NIXCACHE_ROLLOUT == 'enabled'";
+  assert.ok(guard.includes("if: github.event_name == 'schedule' && " + enabled + " && vars.NIXCACHE_PREWARM_RESUME_AT != ''"));
+  assert.doesNotMatch(guard, /secrets\.|checkout@|id-token:/);
+  assert.match(guard, /RESUME_AT: \$\{\{ vars.NIXCACHE_PREWARM_RESUME_AT \}\}/);
+  assert.match(guard, /ready: \$\{\{ steps.window.outputs.ready \}\}/);
+  const validate = after.split('    steps:')[0].replace(/\s+/g, ' ');
+  assert.match(validate, /needs: prewarm-window/);
+  assert.ok(validate.includes("!cancelled() && (github.event_name != 'schedule' || (" + enabled +
+    " && (vars.NIXCACHE_PREWARM_RESUME_AT == '' || needs.prewarm-window.outputs.ready == 'true')))"));
+  for (const job of ['build-cache', 'publish-index', 'report-uploads', 'plan-recovery']) {
+    const condition = workflow.split('\n  ' + job + ':')[1].split('    runs-on:')[0];
+    assert.match(condition, /needs.validate-runtime.result == 'success'/, job);
+  }
+
+  // 直接执行工作流的检查步骤，只固定 Runner 时钟和临时输出文件。
+  const directory = mkdtempSync(join(tmpdir(), 'prewarm-'));
+  t.after(() => rmSync(directory, {recursive:true, force:true}));
+  const script = guard.split('        run: |\n')[1].replace(/^          /gm, '');
+  const now = Date.parse('2028-01-01T00:00:00Z');
+  for (const [resume, ready] of [
+    ['2028-01-01T00:00:01Z', false],
+    ['2028-01-01T00:00:00Z', true],
+    ['2027-12-31T23:59:59Z', true],
+    ['2027-12-31T23:59:59', null],
+    ['2028-01-01T08:00:00+08:00', null],
+    ['2027-02-29T00:00:00Z', null],
+    ['+100000-01-01T00:00:00Z', null],
+    ['invalid', null],
+  ]) {
+    const output = join(directory, resume);
+    const result = spawnSync('bash', ['-ec', script], {encoding:'utf8', env:{
+      PATH:process.env.PATH, RESUME_AT:resume, GITHUB_OUTPUT:output,
+      NODE_OPTIONS:'--import=data:text/javascript,' + encodeURIComponent('Date.now = () => ' + now),
+    }});
+    if (ready === null) {
+      assert.notEqual(result.status, 0, resume);
+      assert.match(result.stderr, /NIXCACHE_PREWARM_RESUME_AT/);
+      assert.equal(readFileSync(output, 'utf8'), '');
+      continue;
+    }
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(output, 'utf8'), 'ready=' + ready + '\n');
+  }
 });

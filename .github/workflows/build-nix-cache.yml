@@ -38,8 +38,36 @@ env:
   NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
 
 jobs:
+  prewarm-window:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && vars.NIXCACHE_ROLLOUT == 'enabled' && vars.NIXCACHE_PREWARM_RESUME_AT != ''
+    name: 检查定时预热恢复时间
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      ready: ${{ steps.window.outputs.ready }}
+    steps:
+      - id: window
+        env:
+          RESUME_AT: ${{ vars.NIXCACHE_PREWARM_RESUME_AT }}
+        run: |
+          node <<'NODE' >> "$GITHUB_OUTPUT"
+          const value = process.env.RESUME_AT;
+          const resume = Date.parse(value);
+          // 按 UTC 整秒回读，拒绝本地时区及被自动归一化的无效日期。
+          if (!/^\d{4}-/.test(value) || !Number.isFinite(resume) ||
+              new Date(resume).toISOString() !== value.replace(/Z$/, '.000Z')) {
+            console.error('::error::NIXCACHE_PREWARM_RESUME_AT 必须是有效的 UTC 时间 YYYY-MM-DDTHH:mm:ssZ');
+            process.exit(1);
+          }
+          console.log('ready=' + (Date.now() >= resume));
+          NODE
+
   validate-runtime:
-    if: github.event_name != 'schedule' || (github.ref == 'refs/heads/main' && vars.NIXCACHE_ROLLOUT == 'enabled')
+    needs: prewarm-window
+    if: >-
+      !cancelled() && (github.event_name != 'schedule' ||
+        (github.ref == 'refs/heads/main' && vars.NIXCACHE_ROLLOUT == 'enabled' &&
+          (vars.NIXCACHE_PREWARM_RESUME_AT == '' || needs.prewarm-window.outputs.ready == 'true')))
     name: 检查缓存边界并发现构建平台
     outputs:
       targets: ${{ steps.plan.outputs.targets }}
@@ -119,6 +147,8 @@ jobs:
 
   build-cache:
     needs: validate-runtime
+    # 可选的时间检查被跳过时，仍以实际的平台发现结果为准。
+    if: "!cancelled() && needs.validate-runtime.result == 'success'"
     name: Build ${{ matrix.target.system }}
     runs-on: ${{ matrix.target.runner }}
     permissions:
