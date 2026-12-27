@@ -67,7 +67,11 @@ exec "$REAL_NIX" "$@"
     // 只检查构建通知的公开结果，不给它额外的凭据或 Runner 环境。
     Object.assign(env, { GITHUB_RUN_ID:'921', GITHUB_RUN_ATTEMPT:'3', NIXCACHE_REPO:'fixture/cache' });
     writeFileSync(join(directory, 'input-id'), 'private-version', { mode:0o600 });
+    env.NIXCACHE_OBSERVE = 'true';
     const log = script('build-systems', 'register');
+    const registration = JSON.parse(readFileSync(join(directory,'registration.json')));
+    assert.ok(registration.startedAtMs <= registration.evaluatedAtMs &&
+      registration.evaluatedAtMs <= registration.finishedAtMs);
     assert.doesNotMatch(log, /private-version|cache-one|same\.host|nix\/store/);
     const registered = JSON.parse(readFileSync(join(directory, 'build-targets.json')));
     assert.deepEqual({...registered, targets:undefined}, {
@@ -87,6 +91,7 @@ printf '%s\\n' "$OUT_PATHS" >> "${session}/notified"
     ], { cwd, env:{...env,GITHUB_RUN_ATTEMPT:'4'}, encoding:'utf8' });
     assert.notEqual(stale.status, 0);
     assert.doesNotMatch(stale.stderr, /nixcache-build-invoked|private-version|cache-one|same\.host/);
+    delete env.NIXCACHE_OBSERVE;
     const build = spawnSync(process.execPath, [
       fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build',
     ], { cwd, env, encoding: 'utf8' });
@@ -125,6 +130,10 @@ printf '%s\\n' "$OUT_PATHS" >> "${session}/notified"
     const graph = run('nix-store',['--query','--requisites','--include-outputs',...failedBuild]).split('\n');
     assert.ok(graph.includes(one));
     assert.ok(!roots.some(root=>graph.includes(root)));
-    assert.ok(JSON.parse(readFileSync(join(directory,'reuse-evidence.json'))).before.includes(one));
+    const evidence = JSON.parse(readFileSync(join(directory,'reuse-evidence.json')));
+    assert.ok(evidence.before.includes(one));
+    assert.equal(evidence.status, 1);
+    assert.ok(evidence.traversalAtMs >= registration.finishedAtMs &&
+      evidence.traversalAtMs <= evidence.startedAtMs && evidence.startedAtMs <= evidence.finishedAtMs);
   } finally { rmSync(directory, { recursive:true, force:true }); }
 });

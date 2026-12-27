@@ -31,6 +31,7 @@ export function copyEvents(port = process.env.NIXCACHE_PORT ?? '37515') {
 
 export function reuseEvidence(dir, derivations) {
   const events = copyEvents();
+  const traversalAtMs = Date.now();
   let before;
   try {
     // 只统计本轮目标图中已实现的依赖，此处的观测记录不授予发布权限。
@@ -38,9 +39,9 @@ export function reuseEvidence(dir, derivations) {
       stdio:['ignore','pipe','inherit']}).split('\n').filter(Boolean);
   } catch { /* 缺失基线时不能把所有路径计作新增 */ }
   const startedAtMs = Date.now();
-  return {line:events.line,finish(){
+  return {line:events.line,finish(finishedAtMs,status){
     try {
-      writeFileSync(join(dir,'reuse-evidence.json'), JSON.stringify({before,copies:events.copies,startedAtMs,finishedAtMs:Date.now()}),{mode:0o600});
+      writeFileSync(join(dir,'reuse-evidence.json'), JSON.stringify({before,copies:events.copies,traversalAtMs,startedAtMs,finishedAtMs,status}),{mode:0o600});
     } catch { /* 捕获步骤发现缺失时统一告警 */ }
   }};
 }

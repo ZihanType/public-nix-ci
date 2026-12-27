@@ -298,6 +298,10 @@ macOS 系统构建固定使用 `macos-26`，目标为 `aarch64-darwin`。Runner 
 
 启动代理时给 `actions/proxy` 传入上述文件作为 `build-targets`，另传 `$RUNNER_TEMP/input-id` 作为 `input-id-file`。代理设置 `NIXCACHE_BUILD_SESSION` 后，`build-systems.mjs build` 会核对登记上下文并使用该会话的构建后钩子。仍然只执行一次实际构建，共享本机已有的依赖。复用统计的构建前基线只查询平台目标图，不能据此授予发布权限。
 
+启用 `NIXCACHE_OBSERVE` 时，登记阶段在 Runner 临时目录保存 `registration.json`，记录开始、平台求值完成及目标清单写成的时刻。`reuse-evidence.json` 单列本地依赖遍历起点、实际 Nix 子进程开始与退出时刻以及退出码。等待标准流关闭后再写文件，退出后的解析时间仍计入收尾。两个文件只供配套的缓存工具采样，不能用它们授权发布。
+
+上传量和 Cloudflare 报告完成后，使用已有 Jobs API 结果计算本次尝试的整轮耗时，在 Summary 和 `nixcache-timing-attempt-*` 中显示。每个平台排队取该作业创建到 Runner 开始的差。并行用时从最早一个平台开始到最后一个完成，其后串行阶段包括跨作业调度等待。整轮从第一个实际作业开始至报告采样，排除工作流起跑前的排队。当前报告以采样时刻截止，过往报告以实际作业完成时间截止。排队可能与另一平台执行重叠，不能逐项相加。重跑时按作业名称与原始执行起止时间排除沿用项，缺失时间标未知。计量失败只告警。
+
 ## 验证与文档
 
 消费者回归由 `node --test nix-cache/tests/*.test.mjs` 执行，覆盖私有输入、平台和构建配置、工作流约束、发布和验收。依赖 Nix 的用例在安装了 Nix 的 Runner 上运行。通用的回执校验、代理清理与排队、上传计量、统计、回环 GHCR、Worker 与本地 D1 的发布及回收验证随工具发行。生产闭包由每轮构建的独立任务验收。

@@ -85,14 +85,26 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log('本轮构建平台', targets);
     appendFileSync(GITHUB_OUTPUT, 'targets=' + JSON.stringify(targets) + '\n');
   } else if (process.argv[2] === 'register') {
-    // 由 Nix 给出每个目标实际选中的输出。预演禁止代换，避免在读取代理启动前请求远端。
-    const {targets} = platform(system);
-    const selected = JSON.parse(execFileSync('nix',
-      ['build', '--dry-run', '--offline', '--no-update-lock-file', '--no-link', '--json', ...targets],
-      {encoding:'utf8', stdio:['ignore','pipe','pipe']}));
-    assert.ok(selected.length && selected.every(t => t.drvPath && Object.keys(t.outputs).length), '构建目标未选定输出');
-    writeFileSync(join(RUNNER_TEMP, 'build-targets.json'),
-      JSON.stringify({...scope(RUNNER_TEMP, system), targets:selected}), { mode:0o600, flag:'wx' });
+    const registration = {startedAtMs:Date.now(), success:false};
+    try {
+      // 由 Nix 给出每个目标实际选中的输出。预演禁止代换，避免在读取代理启动前请求远端。
+      const {targets} = platform(system);
+      registration.evaluatedAtMs = Date.now();
+      const selected = JSON.parse(execFileSync('nix',
+        ['build', '--dry-run', '--offline', '--no-update-lock-file', '--no-link', '--json', ...targets],
+        {encoding:'utf8', stdio:['ignore','pipe','pipe']}));
+      assert.ok(selected.length && selected.every(t => t.drvPath && Object.keys(t.outputs).length), '构建目标未选定输出');
+      writeFileSync(join(RUNNER_TEMP, 'build-targets.json'),
+        JSON.stringify({...scope(RUNNER_TEMP, system), targets:selected}), { mode:0o600, flag:'wx' });
+      registration.success = true;
+    } finally {
+      if (process.env.NIXCACHE_OBSERVE === 'true') {
+        registration.finishedAtMs = Date.now();
+        try {
+          writeFileSync(join(RUNNER_TEMP,'registration.json'), JSON.stringify(registration), {mode:0o600});
+        } catch { console.log('::warning::缺少目标登记耗时。'); }
+      }
+    }
   } else if (process.argv[2] === 'build') {
     // --keep-going 失败时 stdout 可能完全为空。保留同一批目标的派生供失败收尾使用。
     const {managers, derivations, targets: configurations} = platform(system);
@@ -117,6 +129,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const evidence = process.env.NIXCACHE_OBSERVE === 'true' ? reuseEvidence(RUNNER_TEMP, derivations) : null;
     const child = spawn('nix', ['build', ...options, ...(evidence ? ['--log-format', 'internal-json'] : []), '--keep-going', '--no-update-lock-file', '--json',
       '--out-link', join(RUNNER_TEMP, 'result'), ...targets], { stdio: ['ignore', 'pipe', 'pipe'] });
+    // exit 是 Nix 退出边界。等待 close 收完复制事件后再保存，不让输出排空缩短收尾。
+    let finishedAtMs;
+    child.once('exit', () => { finishedAtMs = Date.now(); });
     const output = [];
     child.stdout.on('data', chunk => output.push(chunk));
     // 原始 stderr 仍由 private-run.sh 保护。按行读取计划，让等待构建时就能看到规模。
@@ -127,9 +142,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       else plan?.line(line);
     });
     const [status, signal] = await once(child, 'close');
+    evidence?.finish(finishedAtMs,status);
     plan?.finish(status === 0);
     if (signal || status === null) throw new Error('构建进程已中断');
-    evidence?.finish();
     if (status !== 0) {
       const failedBuild = derivations;
       writeFileSync(join(RUNNER_TEMP, 'failed-build.json'), JSON.stringify({failedBuild}), {mode:0o600,flag:'wx'});
