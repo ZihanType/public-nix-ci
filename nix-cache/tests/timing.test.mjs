@@ -34,3 +34,15 @@ test('时间不全、Runner 未执行和未知名称不得冒充零耗时或进�
   assert.match(render([attempt]),/未知/);
   assert.doesNotMatch(render([attempt]),/private-name/);
 });
+
+test('按本次尝试保留续期冻结和验收耗时，拒绝其他尝试及非数值材料',()=>{
+  const jobs = [job('本次构建实际上传量',0,1,2),job('本次构建实际上传量',3,4,5,2)];
+  const [past,current] = timing(jobs,epoch+5000,{attempt:2,freeze:'{"attempt":2,"ms":12984}',verify:'{"attempt":2,"ms":58250}'});
+  assert.equal(current.roundMs,12984);
+  assert.equal(current.verifyMs,58250);
+  assert.equal(past.roundMs,undefined);
+  const [,bad] = timing(jobs,epoch+5000,{attempt:2,freeze:'{"attempt":1,"ms":12984}',verify:'{"attempt":2,"ms":"private-value"}'});
+  assert.equal(bad.roundMs,null);
+  assert.equal(bad.verifyMs,null);
+  assert.doesNotMatch(JSON.stringify(bad),/private-value/);
+});

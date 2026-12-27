@@ -19,6 +19,7 @@ env:
   NIXCACHE_METADATA_URL: https://nixcache-metadata.zihantype-nixcache.workers.dev
   NIXCACHE_D1_ID: ${{ vars.NIXCACHE_D1_ID }}
   NIXCACHE_WORKFLOW_REF: ZihanType/public-nix-ci/.github/workflows/build-nix-cache.yml@refs/heads/main
+  NIXCACHE_REPAIR_WORKFLOW_REF: ZihanType/public-nix-ci/.github/workflows/repair-nix-cache.yml@refs/heads/main
   NIXCACHE_GC_WORKFLOW_REF: ZihanType/public-nix-ci/.github/workflows/gc-nix-cache.yml@refs/heads/main
   NIXCACHE_REPORT_WORKFLOW_REF: ZihanType/public-nix-ci/.github/workflows/report-nix-cache.yml@refs/heads/main
   NIXCACHE_SOURCE_REFS: '[]'
@@ -39,7 +40,7 @@ jobs:
           node-version: '26'
       - id: inspect
         name: 核对固定发行版、独立 D1 和现有服务
-        uses: ZihanType/nixcache-oci/actions/worker@v12.0.1
+        uses: ZihanType/nixcache-oci/actions/worker@v13.0.0
         with:
           operation: inspect
           account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -47,7 +48,7 @@ jobs:
       - id: backup
         if: inputs.deploy && steps.inspect.outputs.fresh == 'false'
         name: 在当前尝试内密封并上传迁移前备份
-        uses: ZihanType/nixcache-oci/actions/backup@v12.0.1
+        uses: ZihanType/nixcache-oci/actions/backup@v13.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
@@ -56,7 +57,7 @@ jobs:
       - id: deploy
         if: inputs.deploy && (steps.inspect.outputs.fresh == 'true' || steps.backup.outcome == 'success')
         name: 复核维护和备份状态，迁移并部署
-        uses: ZihanType/nixcache-oci/actions/worker@v12.0.1
+        uses: ZihanType/nixcache-oci/actions/worker@v13.0.0
         with:
           operation: deploy
           account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -64,7 +65,7 @@ jobs:
           expected-fresh: ${{ steps.inspect.outputs.fresh }}
           backup-id: ${{ steps.backup.outputs.artifact-id }}
       - if: inputs.deploy
-        uses: ZihanType/nixcache-oci/actions/install@v12.0.1
+        uses: ZihanType/nixcache-oci/actions/install@v13.0.0
       - name: 验证匿名读取遭拒和受信备份可读
         if: inputs.deploy
         env:

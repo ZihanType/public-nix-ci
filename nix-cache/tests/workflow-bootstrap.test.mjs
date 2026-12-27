@@ -26,9 +26,9 @@ test('初始化、构建、GC、统计共用固定排队锁，同次构建按发
   assert.match(build, /actions\/download-artifact@[\s\S]+nixcache artifact open inputs[\s\S]+checkout\.sh/);
   assert.doesNotMatch(build, /commit_sha|source_run|NIXCACHE_REVISION|NIXCACHE_LOCK_HASH|NIXCACHE_PROBE_PATH|outputs\.lock_hash/);
   assert.match(build, /build-nix-cache request=\$\{\{ github.event.client_payload.request_id \|\| github.run_id \}\}/);
-  for (const workflow of [init,build,gc,report,read('backup-nix-cache.yml'),read('deploy-nix-cache-worker.yml')]) {
+  for (const workflow of [init,build,gc,report,read('backup-nix-cache.yml'),read('deploy-nix-cache-worker.yml'),read('repair-nix-cache.yml')]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v12.0.1'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v13.0.0'));
   }
   assert.ok(build.includes('nixcache-oci/actions/capture@') && build.includes('nixcache-oci/actions/finish@'));
   assert.equal(build.match(/public-key: .*env.NIXCACHE_PUBLIC_KEY/g)?.length,5);
@@ -113,7 +113,7 @@ test('从本轮构建结果捕获运行时闭包和已实现的构建依赖', ()
   assert.match(workflow, /核对完整验收记录[\s\S]*?steps\.finish\.outputs\.retry != 'true'[\s\S]*?id: freeze[\s\S]*?汇总发布结果/);
   assert.match(verify, /^    name: 按原始快照验收缓存$/m);
   assert.match(verify, /核对原快照、探针与归档 · .*needs\.publish-index\.outputs\.verification/);
-  assert.match(verify,/全平台完整验收通过\n +if: needs\.publish-index\.outputs\.complete == 'true' && needs\.publish-index\.outputs\.verification == 'full'/);
+  assert.match(verify,/全平台完整验收通过\n +if: needs\.publish-index\.result == 'success' && needs\.publish-index\.outputs\.complete == 'true' && needs\.publish-index\.outputs\.verification == 'full'/);
   assert.doesNotMatch(verify, /sudo rm|inputs\.verification|verification\.mjs/);
   assert.doesNotMatch(verify,/packages: write|actions\/promote|nixcache-inputs/);
   assert.match(capture, /^          build-json: \$\{\{ runner\.temp \}\}\/build\.json$/m);
@@ -237,7 +237,7 @@ test('部署仅限 main 的独立手动工作流，预检、同轮备份、迁�
   assert.match(deploy, /actions: read[\s\S]+id-token: write/);
   assert.doesNotMatch(deploy, /packages:|NIX_SIGNING_KEY|PRIVATE_REPO_ACCESS_TOKEN|wrangler|checkout@/i);
   const [inspect, backup, update] = deploy.split(/      - id: (?:backup|deploy)\n/);
-  assert.match(inspect, /id: inspect[\s\S]+actions\/worker@v12\.0\.1[\s\S]+operation: inspect/);
+  assert.match(inspect, /id: inspect[\s\S]+actions\/worker@v13\.0\.0[\s\S]+operation: inspect/);
   assert.match(backup, /inputs.deploy && steps.inspect.outputs.fresh == 'false'[\s\S]+actions\/backup@/);
   assert.match(update, /inputs.deploy && .*steps.backup.outcome == 'success'[\s\S]+operation: deploy/);
   assert.match(update, /backup-id: .*steps.backup.outputs.artifact-id/);

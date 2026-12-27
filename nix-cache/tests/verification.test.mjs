@@ -10,7 +10,8 @@ const job = (ago, overrides = {}) => ({
   completed_at:new Date(now - ago).toISOString(), ...overrides
 });
 const run = (jobs, event='schedule') => ({
-  jobs, event, head_branch:'main', path:'.github/workflows/build-nix-cache.yml'
+  jobs, event, head_branch:'main', path:'.github/workflows/build-nix-cache.yml',
+  repository:{id:1}, head_repository:{id:1}, created_at:new Date(now-day).toISOString()
 });
 const choose = (history, options={}) => selectVerification({
   now, created:now-7*day, event:'schedule', requested:'auto', history, ...options
@@ -41,6 +42,27 @@ test('查询失败保守地选择完整，不能覆盖强制手动选择', () =>
   assert.equal(choose(null),'history');
   assert.equal(choose([],{created:NaN}),'history');
   assert.equal(choose(null,{event:'workflow_dispatch',requested:'full'}),'manual');
+});
+
+test('同一原快照复验只按全平台成功完成的北京时间和原运行来源计入历史', () => {
+  const full = {name:'全平台完整验收通过',conclusion:'success'};
+  const failed = job(day,{name:'按原始快照验收缓存',run_attempt:1,conclusion:'failure'});
+  const retried = job(40*60000,{name:failed.name,run_attempt:2,
+    steps:[full,{name:'记录原快照只读复验结果',conclusion:'success'}]});
+  const origin = run([failed,retried]);
+  assert.equal(choose([origin]),'covered');
+  for (const event of ['workflow_dispatch','repository_dispatch']) {
+    assert.equal(choose([{...origin,event}]),'catchup');
+    assert.equal(choose([{...origin,event}],{event:'repository_dispatch'}),'regular');
+  }
+  for (const replacement of [
+    {jobs:[failed,{...retried,steps:[{...full,conclusion:'skipped'}]}]},
+    {jobs:[failed,{...retried,conclusion:'failure'}]}, {head_repository:{id:2}},
+    {path:'.github/workflows/isolated-nix-cache.yml'}
+  ]) assert.equal(choose([{...origin,...replacement}]),'rollout');
+  // 原包在两次尝试之间被重建，重跑旧快照不能证明新包已经通过验收。
+  assert.equal(choose([origin],{created:now-day/2}),'rollout');
+  assert.equal(failed.conclusion,'failure');
 });
 
 test('固定标题只在全平台完整验收步骤和作业都成功时计入每日记录', () => {

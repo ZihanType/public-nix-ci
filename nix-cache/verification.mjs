@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 const workflow = 'build-nix-cache.yml';
 const day = ms => Math.floor((ms + 8 * 3600_000) / 86400_000);
 const relevant = run => run.head_branch === 'main' &&
+  Number.isSafeInteger(run.repository?.id) && run.repository.id === run.head_repository?.id &&
   run.path === '.github/workflows/' + workflow &&
   ['schedule','workflow_dispatch','repository_dispatch'].includes(run.event);
 
@@ -16,6 +17,8 @@ export function selectVerification({ now, created, event, requested, history }) 
   let enabled = false;
   const covered = new Set();
   for (const run of history.filter(relevant)) {
+    // 重跑只读验收的时间可能晚于原名重建。原运行也须属于当前缓存包。
+    if (!(Date.parse(run.created_at) >= created)) continue;
     for (const job of run.jobs) {
       const full = job.name === '按原始快照验收缓存 · full' ||
         (job.name === '按原始快照验收缓存' && job.steps?.some(step =>

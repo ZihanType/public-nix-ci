@@ -8,7 +8,16 @@ const elapsed = value => Number.isFinite(value) ? value/1000+' 秒' : '未知';
 const platform = /^Build (aarch64-darwin|x86_64-linux)$/;
 const report = '本次构建实际上传量';
 
-export function timing(jobs, now) {
+// 重跑可能沿用前次成功作业的输出。只采纳本次实际执行、由 Action 记录的耗时。
+function stageMs(output,attempt) {
+  try {
+    const sample = JSON.parse(output);
+    if (sample.attempt===attempt && Number.isSafeInteger(sample.ms) && sample.ms>=0) return sample.ms;
+  } catch { /* 缺少计时或步骤失败时保留未知。 */ }
+  return null;
+}
+
+export function timing(jobs, now, stages={}) {
   const seen = new Set();
   const executions = jobs.toSorted((a,b)=>a.run_attempt-b.run_attempt).filter(job=>{
     if (!Number.isSafeInteger(job.run_attempt) || job.run_attempt<1 || job.conclusion==='skipped') return false;
@@ -38,7 +47,9 @@ export function timing(jobs, now) {
       first = Math.min(first,a);
       if (b>last) { last=b; latest=system; }
     }
-    return {attempt:Number(attempt),elapsedMs:duration(start,end),parallelMs:duration(first,last),
+    const current = Number(attempt) === stages.attempt;
+    const metrics = current ? {roundMs:stageMs(stages.freeze,stages.attempt),verifyMs:stageMs(stages.verify,stages.attempt)} : {};
+    return {attempt:Number(attempt),...metrics,elapsedMs:duration(start,end),parallelMs:duration(first,last),
       serialMs:duration(last,end),reportMs:duration(Date.parse(reporting?.started_at),end),platforms,latest};
   });
 }
@@ -59,7 +70,9 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   const {RUNNER_TEMP:dir,GITHUB_STEP_SUMMARY:summary} = process.env;
   try {
     // 通用上传报告已经读取所有尝试的 Jobs API。只取计时时间戳和已知平台，不回显作业名。
-    const attempts = timing(JSON.parse(readFileSync(join(dir,'jobs.json'))),Date.now());
+    const attempts = timing(JSON.parse(readFileSync(join(dir,'jobs.json'))),Date.now(),{
+      attempt:Number(process.env.GITHUB_RUN_ATTEMPT),freeze:process.env.FREEZE_TIME,verify:process.env.VERIFY_TIME,
+    });
     if (!attempts.length) throw new Error();
     appendFileSync(summary,render(attempts));
     writeFileSync(join(dir,'build-timing.json'), JSON.stringify(attempts), {mode:0o600});

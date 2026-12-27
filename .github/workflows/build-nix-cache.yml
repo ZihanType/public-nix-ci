@@ -89,7 +89,7 @@ jobs:
         with:
           node-version: '26'
 
-      - uses: ZihanType/nixcache-oci/actions/install@v12.0.1
+      - uses: ZihanType/nixcache-oci/actions/install@v13.0.0
       - name: 检出本轮私有输入
         env:
           PRIVATE_REPO_ACCESS_TOKEN: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
@@ -185,7 +185,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
-      - uses: ZihanType/nixcache-oci/actions/install@v12.0.1
+      - uses: ZihanType/nixcache-oci/actions/install@v13.0.0
       - name: 取回本轮加密输入
         uses: actions/download-artifact@v8
         with:
@@ -225,7 +225,7 @@ jobs:
         id: ghcr-proxy
         env:
           NIXCACHE_BUILD_TARGETS_SHA256_FILE: ${{ runner.temp }}/build-targets.sha256
-        uses: ZihanType/nixcache-oci/actions/proxy@v12.0.1
+        uses: ZihanType/nixcache-oci/actions/proxy@v13.0.0
         with:
           operation: start
           repo: ${{ env.NIXCACHE_REPO }}
@@ -255,7 +255,7 @@ jobs:
       # 已启动的代理排空通知、补齐登记范围并自行创建探针，签名密钥只交付一次。
       - name: 上传运行时及构建依赖并生成回执
         id: capture
-        uses: ZihanType/nixcache-oci/actions/capture@v12.0.1
+        uses: ZihanType/nixcache-oci/actions/capture@v13.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           system: ${{ env.NIXCACHE_SYSTEM }}
@@ -274,7 +274,7 @@ jobs:
         run: echo '本平台构建失败，没有已实现的产物。' >> "$GITHUB_STEP_SUMMARY"
       - name: 停止 Runner 内的 GHCR 读取代理
         if: always() && steps.ghcr-proxy.outcome == 'success'
-        uses: ZihanType/nixcache-oci/actions/proxy@v12.0.1
+        uses: ZihanType/nixcache-oci/actions/proxy@v13.0.0
         with:
           operation: stop
       - name: 保存本次尝试的上传计量
@@ -310,6 +310,7 @@ jobs:
       attempts: ${{ steps.freeze.outputs.attempts }}
       complete: ${{ steps.freeze.outputs.complete }}
       frozen-at: ${{ steps.freeze.outputs.frozen-at }}
+      freeze-time: ${{ steps.phase.outputs.timing }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -332,7 +333,7 @@ jobs:
       - name: 核对回执并统一续期
         id: finish
         if: "!cancelled() && steps.receipts.outcome == 'success'"
-        uses: ZihanType/nixcache-oci/actions/finish@v12.0.1
+        uses: ZihanType/nixcache-oci/actions/finish@v13.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
@@ -343,7 +344,7 @@ jobs:
           receipt-attempts: ${{ steps.receipts.outputs.attempts }}
       - name: 取消或无法核实来源时仍关闭本轮授权
         if: always() && (cancelled() || steps.receipts.outcome != 'success')
-        uses: ZihanType/nixcache-oci/actions/finish@v12.0.1
+        uses: ZihanType/nixcache-oci/actions/finish@v13.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
@@ -365,7 +366,7 @@ jobs:
         if: >-
           !cancelled() && steps.finish.outcome == 'success' &&
           (steps.finish.outputs.retry == 'true' || steps.policy.outcome == 'success')
-        uses: ZihanType/nixcache-oci/actions/freeze@v12.0.1
+        uses: ZihanType/nixcache-oci/actions/freeze@v13.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
@@ -375,6 +376,15 @@ jobs:
           retry: ${{ steps.finish.outputs.retry }}
           reason: ${{ steps.policy.outputs.reason }}
           systems: ${{ env.SYSTEMS }}
+      - name: 记录本次续期和冻结用时
+        id: phase
+        if: always() && steps.freeze.outcome == 'success' && steps.finish.outputs.retry == 'false'
+        continue-on-error: true
+        run: |
+          jq -erc --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+            select(.success == true and .attempt == $attempt and (.roundMs | type) == "number") |
+            "timing=" + ({attempt, ms: .roundMs} | tojson)
+          ' "$RUNNER_TEMP/freeze-timing.json" >> "$GITHUB_OUTPUT"
       - name: 汇总发布结果
         id: summary
         if: "!cancelled()"
@@ -410,6 +420,8 @@ jobs:
 
   verify-publication:
     name: 按原始快照验收缓存
+    outputs:
+      verify-time: ${{ steps.phase.outputs.timing }}
     needs: [validate-runtime, publish-index]
     if: "!cancelled() && needs.publish-index.outputs.systems != ''"
     runs-on: ubuntu-latest
@@ -421,10 +433,10 @@ jobs:
       id-token: write
     steps:
       - uses: cachix/install-nix-action@v32
-      - uses: ZihanType/nixcache-oci/actions/install@v12.0.1
+      - uses: ZihanType/nixcache-oci/actions/install@v13.0.0
       - name: 核对原快照、探针与归档 · ${{ needs.publish-index.outputs.verification }}
         id: verify
-        uses: ZihanType/nixcache-oci/actions/verify@v12.0.1
+        uses: ZihanType/nixcache-oci/actions/verify@v13.0.0
         with:
           repo: ${{ env.NIXCACHE_REPO }}
           artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
@@ -432,8 +444,17 @@ jobs:
           metadata-url: ${{ env.NIXCACHE_METADATA_URL }}
           round: ${{ needs.publish-index.outputs.round }}
           receipt-attempts: ${{ needs.publish-index.outputs.attempts }}
+      - name: 记录本次验收用时
+        id: phase
+        if: always() && steps.verify.outcome == 'success'
+        continue-on-error: true
+        run: |
+          jq -erc --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+            select(.success == true and .attempt == $attempt and (.elapsedMs | type) == "number") |
+            "timing=" + ({attempt, ms: .elapsedMs} | tojson)
+          ' "$RUNNER_TEMP/verify-timing.json" >> "$GITHUB_OUTPUT"
       - name: 全平台完整验收通过
-        if: needs.publish-index.outputs.complete == 'true' && needs.publish-index.outputs.verification == 'full'
+        if: needs.publish-index.result == 'success' && needs.publish-index.outputs.complete == 'true' && needs.publish-index.outputs.verification == 'full'
         run: echo '所有平台的系统根产物已通过完整验收。' >> "$GITHUB_STEP_SUMMARY"
       - name: 记录部分发布的验收范围
         if: needs.publish-index.outputs.complete != 'true'
@@ -441,6 +462,16 @@ jobs:
       - name: 记录验收失败
         if: failure() && steps.verify.outcome != 'success'
         run: echo '原快照验收失败，已发布产物仍然可读。快照过期或原始材料丢失时请重新构建。' >> "$GITHUB_STEP_SUMMARY"
+      - name: 记录原快照只读复验结果
+        if: always() && github.run_attempt != needs.publish-index.outputs.round
+        env:
+          RESULT: ${{ steps.verify.outcome }}
+        run: |
+          if [[ "$RESULT" == success ]]; then
+            echo '原快照只读复验通过。原构建及发布故障仍然有效。' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '原快照只读复验未通过。自动复验最多一次，材料失效时请重新构建。' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   report-uploads:
     name: 本次构建实际上传量
@@ -457,13 +488,13 @@ jobs:
         with:
           persist-credentials: false
       - name: 在 Summary 汇总各次尝试的实际上传量
-        uses: ZihanType/nixcache-oci/actions/report@v12.0.1
+        uses: ZihanType/nixcache-oci/actions/report@v13.0.0
         continue-on-error: true
         with:
           kind: metrics
           build-prefix: Build
       - name: 记录本轮和 UTC 当日的 Cloudflare 用量
-        uses: ZihanType/nixcache-oci/actions/report@v12.0.1
+        uses: ZihanType/nixcache-oci/actions/report@v13.0.0
         continue-on-error: true
         with:
           measure-round: 'true'
@@ -474,6 +505,9 @@ jobs:
       - name: 汇总并行平台、排队和整轮实际用时
         if: always()
         continue-on-error: true
+        env:
+          FREEZE_TIME: ${{ needs.publish-index.outputs.freeze-time }}
+          VERIFY_TIME: ${{ needs.verify-publication.outputs.verify-time }}
         run: node nix-cache/timing.mjs
       - name: 保留各次尝试的公开耗时
         if: always()
@@ -486,10 +520,11 @@ jobs:
           if-no-files-found: warn
   plan-recovery:
     name: 评估构建调度恢复
-    needs: [validate-runtime, build-cache, report-uploads, verify-publication]
+    needs: [validate-runtime, build-cache, publish-index, report-uploads, verify-publication]
     if: >-
       always() && !cancelled() && github.ref == 'refs/heads/main' &&
       needs.validate-runtime.result == 'success' && needs.build-cache.result != 'success' &&
+      (needs.publish-index.outputs.round == '' || github.run_attempt == needs.publish-index.outputs.round) &&
       fromJSON(github.run_attempt) < 3
     runs-on: ubuntu-latest
     permissions:
