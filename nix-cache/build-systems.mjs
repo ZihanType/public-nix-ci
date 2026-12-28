@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, linkSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -64,20 +64,7 @@ function platform(system) {
     'builtins.mapAttrs (_: builtins.mapAttrs (_: target: target.drvPath))');
   const managers = Object.fromEntries(Object.entries(builds).map(([m,items]) => [m,Object.keys(items)]));
   const derivations = [...new Set(Object.values(builds).flatMap(Object.values))];
-  return { managers, derivations, targets: buildTargets(system, managers) };
-}
-
-function privateNames(managers) {
-  try {
-    // 只在构建机内读取账户和实例标识，绝不写入矩阵、工作流输出或摘要。
-    const identities = evaluate('path:.#configurationInstances',
-      'xs: builtins.concatMap (i: [ i.definition.primaryUser.name i.definition.outputName ]) (builtins.attrValues xs)');
-    assert.ok(Array.isArray(identities) && identities.length && identities.every(s => typeof s === 'string' && s));
-    return [...new Set([...identities, ...Object.values(managers).flat()])];
-  } catch {
-    // 旧输入缺少账户信息时仍可构建，公开计划仅显示总量。
-    return null;
-  }
+  return { derivations, targets: buildTargets(system, managers) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -95,19 +82,26 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const identity = scope(RUNNER_TEMP, system);
       // 由 Nix 给出每个目标实际选中的输出。预演禁止代换，避免在读取代理启动前请求远端。
       // 这里只枚举实例名，派生和默认输出由一次 Nix 预演共同求值。
+      registration.discoveryAtMs = Date.now();
       const managers = evaluate(`path:.#ci.builds.${system}`, 'builtins.mapAttrs (_: builtins.attrNames)');
       const targets = buildTargets(system, managers);
-      const selected = JSON.parse(execFileSync('nix',
+      registration.discoveredAtMs = Date.now();
+      const result = execFileSync('nix',
         ['build', '--dry-run', '--offline', '--no-update-lock-file', '--no-link', '--json', ...targets],
-        {encoding:'utf8', stdio:['ignore','pipe','pipe']}));
-      assert.ok(selected.length && selected.every(t => t.drvPath && Object.keys(t.outputs).length), '构建目标未选定输出');
-      const names = privateNames(managers);
+        {encoding:'utf8', stdio:['ignore','pipe','pipe']});
       registration.evaluatedAtMs = Date.now();
+      // 只取预演中 Nix 实际选定的输出，保留多输出语义，无需再次求值 flake。
+      const selected = JSON.parse(result);
+      assert.ok(selected.length && selected.every(t => t.drvPath && Object.keys(t.outputs).length), '构建目标未选定输出');
+      registration.selectedAtMs = Date.now();
       const manifest = JSON.stringify({...identity, targets:selected});
       const digest = createHash('sha256').update(manifest).digest('hex');
-      writeFileSync(join(RUNNER_TEMP, 'build-instances.json'), JSON.stringify(names), { mode:0o600, flag:'wx' });
       writeFileSync(join(RUNNER_TEMP, 'build-targets.sha256'), digest, { mode:0o600, flag:'wx' });
-      writeFileSync(join(RUNNER_TEMP, 'build-targets.json'), manifest, { mode:0o600, flag:'wx' });
+      // 摘要先到，完整目标文件一次出现。独占创建拒绝覆盖另一次登记。
+      const pending = join(RUNNER_TEMP, 'build-targets.pending');
+      writeFileSync(pending, manifest, {mode:0o600, flag:'wx'});
+      linkSync(pending, join(RUNNER_TEMP, 'build-targets.json'));
+      unlinkSync(pending);
       registration.success = true;
     } finally {
       if (process.env.NIXCACHE_OBSERVE === 'true') {
@@ -120,7 +114,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else if (process.argv[2] === 'build') {
     // --keep-going 失败时 stdout 可能完全为空。保留同一批目标的派生供失败收尾使用。
     const live = process.argv[3] === '--live';
-    let targets, derivations, names;
+    let targets, derivations;
     const options = [];
     const session = process.env.NIXCACHE_BUILD_SESSION;
     if (session) {
@@ -130,20 +124,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const sameRound = Object.entries(scope(RUNNER_TEMP, system)).every(([k,v]) => registered[k] === v);
       assert.ok(sameRound && createHash('sha256').update(manifest).digest('hex') === digest,
         '构建输入与已登记目标不符');
-      if (live) names = JSON.parse(readFileSync(join(RUNNER_TEMP, 'build-instances.json')));
       derivations = [...new Set(registered.targets.map(t => t.drvPath))];
       // 直接构建已登记的派生与输出，防止重新求值改变输出选择。
       targets = registered.targets.map(t => t.drvPath + '^' + Object.keys(t.outputs).join(','));
       options.push('--option', 'post-build-hook', readFileSync(join(session, 'hook'), 'utf8').trim());
     } else {
-      const selection = platform(system);
-      ({derivations, targets} = selection);
-      if (live) names = privateNames(selection.managers);
+      ({derivations, targets} = platform(system));
     }
     console.log(`构建 ${system} 的 ${targets.length} 个配置`);
     // 工作流将描述符 3 接到网页日志。Nix 子进程只继承下面声明的三个标准流。
     const plan = live
-      ? buildPlan(names, line => writeSync(3, line + '\n'))
+      ? buildPlan(line => writeSync(3, line + '\n'))
       : null;
     const evidence = process.env.NIXCACHE_OBSERVE === 'true' ? reuseEvidence(RUNNER_TEMP, derivations) : null;
     const child = spawn('nix', ['build', ...options, ...(evidence ? ['--log-format', 'internal-json'] : []), '--keep-going', '--no-update-lock-file', '--json',

@@ -1,4 +1,4 @@
-// ADR-0018、ADR-0021。只在首次冻结前选择验收级别，只读重试沿用加密快照。
+// ADR-0018、ADR-0024。只在首次冻结前选择验收级别，只读重试沿用加密快照。
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { appendFileSync } from 'node:fs';
@@ -12,7 +12,7 @@ const relevant = run => run.head_branch === 'main' &&
   ['schedule','workflow_dispatch','repository_dispatch'].includes(run.event);
 
 export function selectVerification({ now, created, event, requested, history }) {
-  if (event === 'workflow_dispatch' && requested === 'full') return 'manual';
+  if (requested === 'full') return 'manual';
   if (!history || !Number.isFinite(created) || created > now) return 'history';
   let enabled = false;
   const covered = new Set();
@@ -20,9 +20,9 @@ export function selectVerification({ now, created, event, requested, history }) 
     // 重跑只读验收的时间可能晚于原名重建。原运行也须属于当前缓存包。
     if (!(Date.parse(run.created_at) >= created)) continue;
     for (const job of run.jobs) {
-      const full = job.name === '按原始快照验收缓存 · full' ||
-        (job.name === '按原始快照验收缓存' && job.steps?.some(step =>
-          step.name === '全平台完整验收通过' && step.conclusion === 'success'));
+      // 旧服务和当前 GHCR 缓存共用包名及创建时间，只接受切换后的全平台标记。
+      const full = job.name === '按原始快照验收缓存' && job.steps?.some(step =>
+        step.name === '全平台完整验收通过 · GHCR' && step.conclusion === 'success');
       if (!full || job.conclusion !== 'success') continue;
       const start = Date.parse(job.started_at), end = Date.parse(job.completed_at);
       if (!(start >= created && end >= start && end <= now)) continue;
@@ -43,17 +43,26 @@ async function api(path) {
   return JSON.parse(stdout);
 }
 
-export async function evidence(env, now, read=api) {
+// 仅为选择级别读取生产账本，沿用历史查询的单请求等待上限，失败时完整验收。
+async function rebuiltAt() {
+  const { stdout } = await run('nixcache',['check-scheduling','--rebuilt-at'],{timeout:15000});
+  return JSON.parse(stdout);
+}
+
+export async function evidence(env, now, read=api, rebuilt=rebuiltAt) {
   const [owner, repo] = env.NIXCACHE_REPO.split('/');
   // 当前缓存属于用户账户。原名重建后旧包的验收不得解除首次完整验收。
   const name = repo + '/nix-cache';
   const base = 'repos/' + env.GITHUB_REPOSITORY + '/actions/';
-  const [pkg, { workflow_runs:runs }] = await Promise.all([
+  const [pkg, { workflow_runs:runs }, at] = await Promise.all([
     read('users/' + owner + '/packages/container/' + encodeURIComponent(name)),
-    read(base + 'workflows/' + workflow + '/runs?branch=main&per_page=100')
+    read(base + 'workflows/' + workflow + '/runs?branch=main&per_page=100'),
+    // 恢复调度可能已生效，即使专用工作流最后没有成功。只认实际提交的重建时间。
+    rebuilt()
   ]);
   if (pkg.name !== name || pkg.visibility !== 'private') throw Error('无法核对缓存包');
-  const created = Date.parse(pkg.created_at);
+  if (at !== null && typeof at !== 'string') throw Error('无法核对重建时间');
+  const created = Math.max(Date.parse(pkg.created_at), at === null ? 0 : Date.parse(at));
   const candidates = runs.filter(run => relevant(run) && String(run.id) !== env.GITHUB_RUN_ID &&
     run.status === 'completed' && Date.parse(run.updated_at) >= created)
     .sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at));

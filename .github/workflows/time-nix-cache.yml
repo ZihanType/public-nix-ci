@@ -1,0 +1,44 @@
+name: time-nix-cache
+
+on:
+  workflow_run:
+    workflows: [build-nix-cache]
+    types: [completed]
+    branches: [main]
+
+# 不参与生产互斥。只读默认分支的统计脚本和已结束运行的作业时间，不加载其附件或源码。
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  elapsed:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.repository.id == github.event.repository.id &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      github.event.workflow_run.path == '.github/workflows/build-nix-cache.yml' &&
+      contains(fromJSON('["schedule","workflow_dispatch","repository_dispatch"]'), github.event.workflow_run.event)
+    name: 核实公共构建工作流最终用时
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - name: 读取原运行全部尝试，含未通过的验收和报告
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs?filter=all&per_page=100" > "$RUNNER_TEMP/jobs-pages.json"
+          node nix-cache/timing.mjs completed
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-elapsed-${{ github.event.workflow_run.id }}-attempt-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/completed-timing.json
+          retention-days: 30
+          if-no-files-found: error

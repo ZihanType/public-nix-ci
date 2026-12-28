@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { isRecoverable, retryTargets } from '../recovery.mjs';
 
 const job = {name:'Build aarch64-darwin', run_attempt:1, id:17, conclusion:'cancelled',runner_id:0, runner_name:'',steps:[]};
@@ -23,7 +24,7 @@ test('不恢复手动取消、过期、其他工作流或非主分支的运行',
 });
 
 test('仅忽略因容量不足而显式保留的汇总失败，发布或验收有误仍不恢复', () => {
-  const summary = {name:'核对平台回执并统一续期',run_attempt:1,conclusion:'failure',steps:[
+  const summary = {name:'核对平台回执并统一发布',run_attempt:1,conclusion:'failure',steps:[
     {name:'汇总发布结果',conclusion:'success'},
     {name:'保留托管 Runner 容量不足导致的整轮失败',conclusion:'failure'},
   ]};
@@ -33,4 +34,32 @@ test('仅忽略因容量不足而显式保留的汇总失败，发布或验收�
     {...summary,steps:[...summary.steps,{name:'其他错误',conclusion:'failure'}]},
     {...summary,name:'按原始快照验收缓存'},
   ]) assert.deepEqual(retryTargets([job,failed],1,annotations),[]);
+});
+
+test('开关在单平台失败后切换，恢复按原事件和实际预热步骤重新判定',()=>{
+  const run = {path:'.github/workflows/build-nix-cache.yml',head_branch:'main',event:'schedule',
+    run_attempt:2,status:'completed',conclusion:'failure'};
+  const manual = {...run,event:'workflow_dispatch'};
+  const validation = conclusion => [{name:'检查缓存边界并发现构建平台',conclusion:'success',
+    steps:[{name:'预热时更新锁文件并列出输入变化',conclusion}]}];
+  assert.equal(isRecoverable(run,2,'enabled'),true);
+  assert.equal(isRecoverable(run,2,'acceptance'),false);
+  assert.equal(isRecoverable(manual,2,'acceptance',validation('success')),false);
+  assert.equal(isRecoverable(manual,2,'acceptance',[]),false);
+  assert.equal(isRecoverable(manual,2,'acceptance',validation('skipped')),true);
+  assert.equal(isRecoverable({...run,event:'repository_dispatch'},2,'acceptance'),true);
+  assert.equal(isRecoverable(manual,2,'closed',validation('skipped')),false);
+});
+
+test('重跑单平台、只重跑发布和安排恢复均重新核对开关，读原快照不依赖开关',()=>{
+  const workflow = name => readFileSync(new URL('../../.github/workflows/'+name+'-nix-cache.yml',import.meta.url),'utf8');
+  const build = workflow('build');
+  const job = name => build.split('\n  '+name+':')[1].split(/\n  [a-z-]+:/)[0];
+  for (const name of ['validate-runtime','build-cache','publish-index','plan-recovery']) {
+    assert.match(job(name),/vars.NIXCACHE_GHCR_ROLLOUT .*'enabled'[\s\S]*'acceptance' && !inputs.prewarm[\s\S]*repository_dispatch[\s\S]*workflow_dispatch/,name);
+  }
+  assert.match(job('build-cache'), /run: nixcache check-scheduling[\s\S]*artifact open inputs[\s\S]*PRIVATE_REPO_ACCESS_TOKEN/);
+  assert.match(job('publish-index'), /vars.NIXCACHE_GHCR_ROLLOUT[\s\S]*node nix-cache\/publication.mjs[\s\S]*actions\/finish/);
+  assert.doesNotMatch(job('verify-publication'), /NIXCACHE_GHCR_ROLLOUT|check-scheduling/);
+  assert.match(workflow('recover'), /NIXCACHE_GHCR_ROLLOUT: .*vars.NIXCACHE_GHCR_ROLLOUT/);
 });

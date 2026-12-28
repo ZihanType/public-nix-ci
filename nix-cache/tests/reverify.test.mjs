@@ -43,7 +43,7 @@ echo "$CLAIM"`);
     GITHUB_RUN_ATTEMPT:'1',GITHUB_OUTPUT:file('output'),GITHUB_STEP_SUMMARY:file('summary'),
     NOW:String((candidate.frozenAt + 86399)*1000),
     RUN:JSON.stringify(run),JOBS:JSON.stringify([{jobs:[
-      {...verify,id:51,name:'Build linux'}, {...verify,id:52,name:'核对平台回执并统一续期'},verify
+      {...verify,id:51,name:'Build linux'}, {...verify,id:52,name:'核对平台回执并统一发布'},verify
     ]}]),ARTIFACTS:JSON.stringify([{artifacts}]),
     ORIGINAL:'encrypted',CLAIM:'{"retry":true}',CANDIDATES:JSON.stringify([candidate])
   };
@@ -65,6 +65,8 @@ echo "$CLAIM"`);
 test('跨日修复只重跑原运行指定尝试的验收作业，原构建和发布故障仍保留', t => {
   const execute = fixture(t);
   assert.equal(execute().requests,'api repos/owner/ci/actions/jobs/53/rerun -X POST\n');
+  const incremental = {...verify,steps:[{name:'核对原快照、探针与归档 · incremental',conclusion:'failure'}]};
+  assert.match(execute({JOBS:JSON.stringify([{jobs:[incremental]}])}).requests, /jobs\/53\/rerun/);
   for (const change of invalidRuns) {
     assert.equal(execute({RUN:JSON.stringify({...run,...change})}).requests,'');
   }

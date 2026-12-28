@@ -13,13 +13,12 @@ env:
   NIXCACHE_REQUIRE_PRIVATE: 'true'
   NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
   NIXCACHE_REPO: zihantype/public-nix-ci-private
-  NIXCACHE_METADATA_URL: https://nixcache-metadata.zihantype-nixcache.workers.dev
 
 jobs:
   repair-recovered:
     if: >-
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-      (vars.NIXCACHE_ROLLOUT == 'enabled' || vars.NIXCACHE_ROLLOUT == 'acceptance')
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'ZihanType/public-nix-ci' &&
+      ((vars.NIXCACHE_GHCR_ROLLOUT || 'enabled') == 'enabled' || vars.NIXCACHE_GHCR_ROLLOUT == 'acceptance')
     name: 维护结束后复核灾备时发现的清单故障
     concurrency:
       group: nixcache-operations
@@ -29,18 +28,11 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write
     steps:
-      - uses: ZihanType/nixcache-oci/actions/install@v13.0.4
+      - uses: ZihanType/nixcache-oci/actions/install@v14.0.0
       - env:
           GITHUB_TOKEN: ${{ github.token }}
-          NIXCACHE_OPERATIONS: ${{ runner.temp }}/repair-recovered.private
         run: nixcache snapshot repair-recovered
-      - if: always()
-        continue-on-error: true
-        uses: ZihanType/nixcache-oci/actions/cost@v13.0.4
-        with:
-          stage: repair-recovered
 
   repair:
     concurrency:
@@ -48,20 +40,26 @@ jobs:
       queue: max
       cancel-in-progress: false
     if: >-
-      github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' && github.event.workflow_run.conclusion == 'failure' &&
+      github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' && github.repository == 'ZihanType/public-nix-ci' && contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion) &&
+      github.event.workflow_run.repository.id == github.event.repository.id &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      contains(fromJSON('["schedule","workflow_dispatch","repository_dispatch"]'), github.event.workflow_run.event) &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.path == '.github/workflows/build-nix-cache.yml' &&
-      (vars.NIXCACHE_ROLLOUT == 'enabled' || vars.NIXCACHE_ROLLOUT == 'acceptance')
-    name: 复核缺失归档、补建受控清单并隔离失效路径
+      ((vars.NIXCACHE_GHCR_ROLLOUT || 'enabled') == 'enabled' || vars.NIXCACHE_GHCR_ROLLOUT == 'acceptance')
+    name: 复核缺失归档、补建受控清单并领取已修复的原快照
+    outputs:
+      plans: ${{ steps.claim.outputs.plans }}
+      attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
       # 仅独立修复作业可在核实原正文后补写相同清单，验收作业仍只读。
       packages: write
-      id-token: write
     steps:
       - name: 核对来源仓库、受信分支、原运行及尝试
+        if: github.event.workflow_run.conclusion == 'failure'
         id: evidence
         env:
           GH_TOKEN: ${{ github.token }}
@@ -89,8 +87,7 @@ jobs:
               .workflow_run.head_repository_id == $run.head_repository.id) |
             .id | tostring | select(test("^[1-9][0-9]*$"))' <<<"$list")
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
-      - if: steps.evidence.outputs.artifact != ''
-        uses: ZihanType/nixcache-oci/actions/install@v13.0.4
+      - uses: ZihanType/nixcache-oci/actions/install@v14.0.0
       - if: steps.evidence.outputs.artifact != ''
         uses: actions/download-artifact@v8
         with:
@@ -106,63 +103,28 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ github.event.workflow_run.id }}
           SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-          NIXCACHE_OPERATIONS: ${{ runner.temp }}/repair.private
         run: |
           cd "$RUNNER_TEMP/repair"
           nixcache snapshot repair --input snapshot.enc --diagnostics verify-diagnostic.enc \
             --source-run "$SOURCE_RUN" --source-attempt "$SOURCE_ATTEMPT"
-      - if: always() && steps.evidence.outputs.artifact != ''
-        continue-on-error: true
-        uses: ZihanType/nixcache-oci/actions/cost@v13.0.4
-        with:
-          stage: repair
-
-  # 清单修复已释放互斥资源。后续构建即使自身成功，也可能刚刚补传了旧快照的正文。
-  claim:
-    needs: repair
-    if: >-
-      !cancelled() && github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' &&
-      github.event.workflow_run.repository.id == github.event.repository.id &&
-      github.event.workflow_run.head_repository.id == github.event.repository.id &&
-      github.event.workflow_run.path == '.github/workflows/build-nix-cache.yml' &&
-      contains(fromJSON('["schedule","workflow_dispatch","repository_dispatch"]'), github.event.workflow_run.event) &&
-      (needs.repair.result == 'success' || github.event.workflow_run.conclusion == 'success') &&
-      (vars.NIXCACHE_ROLLOUT == 'enabled' || vars.NIXCACHE_ROLLOUT == 'acceptance')
-    name: 核实原快照并领取一次只读复验
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
-      packages: read
-      id-token: write
-    outputs:
-      plans: ${{ steps.claim.outputs.plans }}
-      attempt: ${{ github.run_attempt }}
-    steps:
+      # 同一个写作业串行领取。成功的后续构建也可能刚补传了原快照所需的归档。
       # workflow_run 的 github.sha 来自受信默认分支，不执行事件所携带的源版本。
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: ZihanType/nixcache-oci/actions/install@v13.0.4
       - id: claim
         env:
-          NIXCACHE_OPERATIONS: ${{ runner.temp }}/claim.private
           NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
         run: node nix-cache/reverify.mjs claim
-      - if: always()
-        continue-on-error: true
-        uses: ZihanType/nixcache-oci/actions/cost@v13.0.4
-        with:
-          stage: claim
 
   dispatch:
-    needs: claim
+    needs: repair
     if: >-
-      needs.claim.outputs.attempt == github.run_attempt &&
-      needs.claim.outputs.plans != '' && needs.claim.outputs.plans != '[]'
+      needs.repair.outputs.attempt == github.run_attempt &&
+      needs.repair.outputs.plans != '' && needs.repair.outputs.plans != '[]'
     name: 在原运行中单独重跑只读验收
     runs-on: ubuntu-latest
     permissions:
@@ -175,5 +137,5 @@ jobs:
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
-          PLANS: ${{ needs.claim.outputs.plans }}
+          PLANS: ${{ needs.repair.outputs.plans }}
         run: node nix-cache/reverify.mjs dispatch

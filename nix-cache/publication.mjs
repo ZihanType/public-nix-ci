@@ -53,7 +53,7 @@ function receipt(system, jobs, attempt, annotations) {
     if (marker === empty) return missing('失败','无已实现产物');
   }
   return {execution,build:marker === complete ? '成功' : '失败',receipt:'完整',
-    publish:marker === complete ? '成功' : '已发布可用产物',
+    publish:marker === complete ? '待发布' : '待部分发布',
     complete:marker === complete, attempt:execution};
 }
 
@@ -64,14 +64,17 @@ export function publication(systems, jobs, attempt, annotations) {
     return {system,...receipt(system,jobs,attempt,annotations)};
   });
   // 快照轮次跟随实际构建。重跑平台即使没有新回执，也须区分于只读验收重试。
-  const received = results.filter(r => r.attempt);
+  const round = Math.max(...results.map(r => r.execution));
+  const fresh = results.some(r => r.attempt === round);
+  const received = fresh ? results.filter(r => r.attempt) : [];
   return {
-    round: Math.max(...results.map(r => r.execution)),
+    round,
     systems: received.map(r => r.system).join(','),
     attempts: Object.fromEntries(received.map(r => [r.system,r.attempt])),
     capacityOnly: results.some(r => r.capacity) && results.every(r => r.capacity || r.complete),
     complete: results.every(r => r.complete === true),
-    summary: results.map(r => '| ' + [r.system,r.build,r.publish,r.receipt].join(' | ') + ' |').join('\n'),
+    summary: results.map(r => '| ' + [r.system,r.build,
+      r.attempt && !fresh ? '保留原快照' : r.publish,r.receipt].join(' | ') + ' |').join('\n'),
   };
 }
 
@@ -101,7 +104,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       Number(env.GITHUB_RUN_ATTEMPT),id=>api('check-runs/'+id+'/annotations?per_page=100'));
     appendFileSync(env.GITHUB_OUTPUT, 'round='+result.round+'\nsystems='+result.systems+'\nattempts='+JSON.stringify(result.attempts)+
       '\ncapacity-only='+result.capacityOnly+'\ncomplete='+result.complete+'\n');
-    appendFileSync(env.GITHUB_STEP_SUMMARY, '### 构建结果\n\n| 平台 | 构建 | 产物发布 | 回执 |\n|---|---|---|---|\n'+result.summary+'\n\n');
+    appendFileSync(env.GITHUB_STEP_SUMMARY, '### 构建结果\n\n| 平台 | 构建 | 发布准备 | 回执 |\n|---|---|---|---|\n'+result.summary+'\n\n');
   } catch {
     console.error('::error::无法核实构建、上传和回执来源，已停止发布。');
     process.exitCode = 1;

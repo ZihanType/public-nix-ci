@@ -89,8 +89,10 @@ exec "$REAL_NIX" "$@"
     env.NIXCACHE_OBSERVE = 'true';
     const log = script('build-systems', 'register');
     const registration = JSON.parse(readFileSync(join(directory,'registration.json')));
-    assert.ok(registration.startedAtMs <= registration.evaluatedAtMs &&
-      registration.evaluatedAtMs <= registration.finishedAtMs);
+    const stages = ['startedAtMs', 'discoveryAtMs', 'discoveredAtMs', 'evaluatedAtMs', 'selectedAtMs', 'finishedAtMs'];
+    const times = stages.map(stage => registration[stage]);
+    assert.ok(times.every(Number.isSafeInteger));
+    assert.deepEqual(times, times.toSorted((a,b) => a-b));
     assert.doesNotMatch(log, /private-user|cache-one|same\.host|nix\/store/);
     assert.ok(!log.includes(inputId));
     const registered = JSON.parse(readFileSync(join(directory, 'build-targets.json')));

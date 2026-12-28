@@ -1,4 +1,4 @@
-// 只允许在受信构建的原尝试中单独重跑验收。领取作业无 Actions 写权限，调度作业没有附件密钥、包权限或 OIDC。
+// 只允许在受信构建的原尝试中单独重跑验收。修复作业无 Actions 写权限，调度作业没有附件密钥、包权限或 OIDC。
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ const base = 'repos/' + env.GITHUB_REPOSITORY + '/actions/';
 const id = value => Number.isSafeInteger(value) && value > 0;
 const identifier = value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value) && id(Number(value));
 const summary = message => appendFileSync(env.GITHUB_STEP_SUMMARY,message+'\n');
-// 只读重试窗口从 Worker 首次冻结的 UTC 秒开始。调度前和验收时分别复核。
+// 只读重试窗口从 原发布计划首次冻结的 UTC 秒开始。调度前和验收时分别复核。
 function valid({run,attempt,round,frozenAt}) {
   const elapsed = Date.now()/1000 - frozenAt;
   return [run,attempt,round].every(identifier) && Number(round) <= Number(attempt) &&
@@ -33,7 +33,7 @@ function target(plan) {
     .filter(job => job.name === '按原始快照验收缓存' && job.run_id === origin.id && job.run_attempt === origin.run_attempt);
   const [job] = jobs;
   if (jobs.length !== 1 || !id(job.id) || job.conclusion !== 'failure' ||
-      !job.steps.some(step => /^核对原快照、探针与归档 · (full|light)$/.test(step.name) && step.conclusion === 'failure')) throw Error();
+      !job.steps.some(step => /^核对原快照、探针与归档 · (full|incremental)$/.test(step.name) && step.conclusion === 'failure')) throw Error();
   const artifacts = pages(path+'/artifacts','artifacts');
   const names = ['nixcache-repair-attempt-'+plan.attempt, 'nixcache-snapshot-attempt-'+plan.round];
   for (const name of names) {

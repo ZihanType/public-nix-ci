@@ -1,0 +1,32 @@
+name: rebuild-nix-cache
+
+on:
+  workflow_dispatch:
+
+# 进入同一写队列，等待在途构建、发布、修复和回收退出。
+concurrency:
+  group: nixcache-operations
+  queue: max
+  cancel-in-progress: false
+
+env:
+  NIXCACHE_REQUIRE_PRIVATE: 'true'
+  NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+  NIXCACHE_REPO: zihantype/public-nix-ci-private
+
+jobs:
+  rebuild:
+    if: >-
+      github.ref == 'refs/heads/main' && github.repository == 'ZihanType/public-nix-ci' &&
+      ((vars.NIXCACHE_GHCR_ROLLOUT || 'enabled') == 'enabled' || vars.NIXCACHE_GHCR_ROLLOUT == 'acceptance')
+    name: 从全部路径清单重建索引并下载探针验签
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: ZihanType/nixcache-oci/actions/install@v14.0.0
+      # 工具在 GHCR 持久记录暂停。失败和取消均不在工作流收尾时放行。
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: nixcache rebuild-index

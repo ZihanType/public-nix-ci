@@ -28,7 +28,7 @@ test('普通和预热输入只写进本地文件，锁文件和提交必须与�
   const git = (...args) => execFileSync('git', args, opts).trim();
   git('init', '-q');
   const commit = () => git('-c','user.name=Fixture','-c','user.email=test@example.invalid',
-    'commit','--allow-empty','-qm','fixture');
+    '-c','commit.gpgsign=false','commit','--allow-empty','-qm','fixture');
   commit();
   const lock = join(cwd,'flake.lock');
   const input = join(cwd,'input-id');
@@ -72,8 +72,78 @@ test('检出拒绝不合法的派发提交，公开输出不含输入或凭据',
   assert.ok(!existsSync(join(opts.cwd,'.git')));
 });
 
+test('私有派发默认接受任意分支，指定范围后只接受远端允许分支的真实提交', t => {
+  const opts = fixture(t);
+  const {cwd,env} = opts;
+  const remote = join(cwd,'repository');
+  Object.assign(env, {
+    GIT_CONFIG_GLOBAL:join(cwd,'gitconfig'), GIT_CONFIG_NOSYSTEM:'1', GIT_ALLOW_PROTOCOL:'file',
+    GITHUB_EVENT_NAME:'repository_dispatch', GITHUB_EVENT_PATH:join(cwd,'event'),
+    PRIVATE_REPO_ACCESS_TOKEN:'fixture-only',
+  });
+  // 固定文件协议并通过 Git 本身改写 URL，真实检出，禁止网络及宿主凭据查询。
+  const git = (...args) => execFileSync('git', args, opts).trim();
+  git('init','--quiet','--initial-branch=main',remote);
+  git('config','--global','url.file://' + remote + '.insteadOf','https://github.com/ZihanType/nix-configs.git');
+  const commit = () => {
+    git('-C',remote,'-c','user.name=Fixture','-c','user.email=test@example.invalid',
+      'commit','--no-gpg-sign','--allow-empty','-qm','fixture');
+    return git('-C',remote,'rev-parse','HEAD');
+  };
+  const main = commit();
+  git('-C',remote,'checkout','--quiet','-b','topic/demo');
+  const topic = commit();
+  writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({client_payload:{
+    commit_sha:topic,request_id:'a'.repeat(32),ref:'refs/heads/main',
+  }}));
+  function checkout(refs, expected) {
+    const directory = mkdtempSync(join(cwd,'checkout-'));
+    const result = spawnSync('bash',[script('checkout.sh')],{
+      ...opts,cwd:directory,env:{...env,NIXCACHE_SOURCE_REFS:refs},
+    });
+    assert.equal(result.stdout + result.stderr,'');
+    if (expected) {
+      assert.equal(result.status,0,refs);
+      assert.equal(git('-C',directory,'rev-parse','HEAD'),expected);
+    } else {
+      assert.notEqual(result.status,0,refs);
+    }
+  }
+  checkout('',topic);
+  checkout('[]',topic);
+  checkout('["refs/heads/main"]',null);
+  checkout('["refs/heads/main","refs/heads/topic/demo"]',topic);
+  for (const bad of ['invalid','{}','[1]','["refs/tags/demo"]','["refs/heads/*"]']) checkout(bad,null);
+  env.GITHUB_EVENT_NAME='schedule';
+  checkout('["refs/heads/topic/demo"]',null);
+  checkout('["refs/heads/main"]',main);
+  // 预热后有新提交时，平台仍须检出已经冻结的提交。
+  git('-C',remote,'checkout','--quiet','main');
+  commit();
+  writeFileSync(join(cwd,'input-id'),main+'-'+'b'.repeat(64));
+  checkout('',main);
+});
+
+test('原生程序与工作流一起升级，可直接执行调度检查、重建、修复和加密交付', t => {
+  const options = {encoding:'utf8', env:{PATH:process.env.PATH}};
+  const version = spawnSync('nixcache',['--version'],options);
+  if (version.error?.code === 'ENOENT' && !process.env.GITHUB_ACTIONS) return t.skip('本地未安装原生工具');
+  assert.equal(version.stdout?.trim(),'nixcache 14.0.0');
+  const commands = {
+    'check-scheduling':['--rebuilt-at'], 'rebuild-index':[], 'snapshot retries':[], 'snapshot repair-recovered':[],
+    'snapshot repair':['--claim-retry','--input','--diagnostics','--source-run','--source-attempt'],
+    'inventory':['--output','--request-budget'],
+    'artifact check-key':[], 'artifact seal':['inputs','metrics','diagnostic'], 'artifact open':['inputs'],
+  };
+  for (const [command,values] of Object.entries(commands)) {
+    const help = spawnSync('nixcache',[...command.split(' '),'--help'],options);
+    assert.equal(help.status,0,command);
+    for (const value of values) assert.ok(help.stdout.includes(value),command+' '+value);
+  }
+});
+
 test('失败诊断加密，实例名、Store 路径、提交与摘要均不进入公开日志', t => {
-  if (spawnSync('nixcache',['artifact','--help']).status !== 0) return t.skip('需要 v6 原生工具');
+  if (spawnSync('nixcache',['artifact','--help']).status !== 0) return t.skip('需要当前发行版原生工具');
   const opts = fixture(t);
   const {cwd,env} = opts;
   const marker = '/nix/store/' + 'a'.repeat(32) + '-private-host ' + 'f'.repeat(40) + ' sha256:' + 'e'.repeat(64);
@@ -107,11 +177,8 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
   `);
   scriptFile('nix', `
     if [[ "$1" == eval ]]; then
-      if [[ "$*" == *configurationInstances* ]]; then
-        echo '["private-account","private-host"]'
-      else
-        echo '{"nixos":{"private-host":"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-private.drv"}}'
-      fi
+      [[ "$*" != *configurationInstances* ]]
+      echo '{"nixos":{"private-host":"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-private.drv"}}'
       exit 0
     fi
     test "$1" = build
@@ -144,8 +211,8 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { other += data; });
   const [code] = await once(child, 'close');
   assert.equal(code, 0);
-  assert.match(web, /hello-2\.12/);
-  assert.match(web, /另有 1 项名称已隐藏/);
+  assert.doesNotMatch(web, /hello|名称|账户/);
+  assert.match(web, /构建 2 项，下载 3 条路径/);
   assert.doesNotMatch(web + other, /private|diagnostic|\/nix\/store|result/);
   assert.equal(existsSync(summary), false);
   assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'build.json'))), [{private:'result'}]);

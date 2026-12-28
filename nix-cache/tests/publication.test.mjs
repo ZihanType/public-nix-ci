@@ -40,17 +40,18 @@ test('只重跑发布或验收时沿用原编号，重跑失败平台生成新�
   assert.equal(next.complete,true);
 });
 
-test('重跑没有新产物仍选取其余有效回执，按实际构建轮次冻结新快照', () => {
+test('重跑没有新回执时保留原快照，单独重试发布也不能凭旧回执再发布', () => {
   const first = job(linux,complete), failed = job(darwin,partial);
   const copy = {...first,id:21,run_attempt:2};
   const jobs = [first,failed,copy,job(darwin,empty,2)];
   const result = publication(systems,jobs,2);
-  assert.equal(result.systems,linux);
+  assert.equal(result.systems,'');
   assert.equal(result.round,2);
-  assert.deepEqual(result.attempts,{[linux]:1});
+  assert.deepEqual(result.attempts,{});
+  assert.match(result.summary,/保留原快照/);
   assert.equal(result.complete,false);
   const retry = publication(systems,[...jobs,{...copy,id:31,run_attempt:3}],3);
-  assert.equal(retry.systems,linux);
+  assert.equal(retry.systems,'');
   assert.equal(retry.round,2);
   const next = publication(systems,[...jobs,job(linux,partial,3)],3);
   assert.deepEqual(next.attempts,{[linux]:3});
@@ -110,12 +111,12 @@ test('短时查询错误和未完成记录可稍后再查，始终缺少作业�
   await assert.rejects(readJobs(systems,1,()=>[{jobs:[first]}],()=>{}),/未能取得完整/);
 });
 
-test('重跑构建成功但上传失败，不退回此平台的旧回执，另一平台继续验收', () => {
+test('重跑构建成功但上传失败，两平台旧回执均不能发起新发布', () => {
   const rerun = job(linux,complete,2);
   rerun.conclusion = 'failure';
   rerun.steps = [rerun.steps[0],step(capture,'failure')];
   const result = publication(systems,[job(linux,complete),job(darwin,complete),rerun],2);
-  assert.deepEqual(result.attempts,{[darwin]:1});
+  assert.deepEqual(result.attempts,{});
   assert.equal(result.complete,false);
   assert.equal(result.round,2);
   assert.match(result.summary,/x86_64-linux .*成功.*失败.*无回执/);
@@ -127,17 +128,17 @@ test('重跑记录暂缺时不能沿用旧平台回执，未就绪超时也要�
   const rerun = {...job(linux,complete,2),conclusion:'failure',steps:[first.steps[0],step(capture,'failure')]};
   let ready = false;
   const jobs = await readJobs(systems,2,()=>[{jobs: ready ? [...partial,rerun] : partial}],()=>{ ready = true; });
-  assert.deepEqual(publication(systems,jobs,2).attempts,{[darwin]:1});
+  assert.deepEqual(publication(systems,jobs,2).attempts,{});
   await assert.rejects(readJobs(systems,2,()=>[{jobs:partial}],()=>{}),/未能取得完整/);
 });
 
-test('已分配的作业在回执标记前中断，保留其他有效平台且不倒取上轮附件', () => {
+test('已分配的重跑作业在回执标记前中断，不倒取上轮附件', () => {
   const previous = job(linux,complete), other = job(darwin,complete);
   for (const conclusion of ['failure','timed_out','cancelled']) {
     for (const steps of [[],[previous.steps[0]],[previous.steps[0],step(capture)]]) {
       const interrupted = {...job(linux,complete,2),conclusion,steps};
       const selected = publication(systems,[previous,other,{...other,run_attempt:2},interrupted],2);
-      assert.deepEqual(selected.attempts,{[darwin]:1});
+      assert.deepEqual(selected.attempts,{});
       assert.equal(selected.complete,false);
       assert.equal(selected.round,2);
     }
@@ -156,4 +157,11 @@ test('汇总只将已证实的纯 Runner 容量缺口交给调度恢复，整轮
     assert.equal(result.capacityOnly,capacityOnly);
     assert.equal(result.complete,false);
   }
+});
+
+test('回执筛选只报告上传与构建状态，不会在生产提交前宣称发布成功', () => {
+  const result = publication(systems,[job(linux,complete), job(darwin,partial)],1);
+  assert.match(result.summary,/x86_64-linux .*成功.*待发布/);
+  assert.match(result.summary,/aarch64-darwin .*失败.*待部分发布/);
+  assert.doesNotMatch(result.summary,/已发布/);
 });

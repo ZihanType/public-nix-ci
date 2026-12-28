@@ -21,7 +21,9 @@ permissions:
   checks: read
 jobs:
   recover:
-    if: github.ref == 'refs/heads/main' && (vars.NIXCACHE_ROLLOUT == 'enabled' || vars.NIXCACHE_ROLLOUT == 'acceptance')
+    if: >-
+      github.ref == 'refs/heads/main' && github.repository == 'ZihanType/public-nix-ci' &&
+      ((vars.NIXCACHE_GHCR_ROLLOUT || 'enabled') == 'enabled' || vars.NIXCACHE_GHCR_ROLLOUT == 'acceptance')
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -30,6 +32,7 @@ jobs:
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
+          NIXCACHE_GHCR_ROLLOUT: ${{ vars.NIXCACHE_GHCR_ROLLOUT || 'enabled' }}
           BUILD_RUN: ${{ inputs.run }}
           BUILD_ATTEMPT: ${{ inputs.attempt }}
         run: node nix-cache/recovery.mjs recover

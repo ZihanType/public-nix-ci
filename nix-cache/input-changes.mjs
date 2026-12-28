@@ -1,4 +1,4 @@
-// 按用户在 flake 中使用的名字展示更新，避免把临时节点编号或私有锁文件发到网页。
+// 按 flake 中的输入路径统计变化，公开报告只给出合计。
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -21,31 +21,18 @@ function inputs({ root, nodes }) {
   return result;
 }
 
-function date(locked) {
-  if (!Number.isSafeInteger(locked?.lastModified)) return '';
-  const value = new Date(locked.lastModified * 1000);
-  return Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : '';
-}
-
 export function inputChanges(before, after) {
   const old = inputs(before), current = inputs(after);
-  const lines = [];
-  let hidden = 0;
-  const names = [...new Set([...old.keys(), ...current.keys()])].sort();
-  for (const name of names) {
-    const a = old.get(name), b = current.get(name);
-    if (isDeepStrictEqual(a, b)) continue;
-    if (!name.split('/').every(part => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(part)) ||
-        /[a-f0-9]{32}/i.test(name) || [a, b].some(item => item && item.type !== 'github')) {
-      hidden++;
-      continue;
-    }
-    const action = !a ? '新增' : !b ? '移除' : '更新';
-    const dates = [date(a), date(b)].filter(Boolean).join(' → ');
-    lines.push('[预热] ' + action + ' ' + name + (dates ? '  ' + dates : ''));
+  let added = 0, updated = 0, removed = 0;
+  for (const [name, locked] of current) {
+    if (!old.has(name)) added++;
+    else if (!isDeepStrictEqual(old.get(name), locked)) updated++;
   }
-  if (hidden) lines.push('[预热] 另有 ' + hidden + ' 项变化，已隐藏名称');
-  return lines.length ? lines : ['[预热] 没有输入变化'];
+  for (const name of old.keys()) {
+    if (!current.has(name)) removed++;
+  }
+  if (!(added || updated || removed)) return ['[预热] 没有输入变化'];
+  return [`[预热] 新增 ${added}，更新 ${updated}，移除 ${removed}`];
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

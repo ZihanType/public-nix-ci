@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+const read = operation => readFileSync(new URL('../../.github/workflows/' + operation + '-nix-cache.yml', import.meta.url), 'utf8');
+
+test('同一互斥组内只用单台 Linux 手动重建，无旧索引、私有配置或签名权限', () => {
+  const recovery = read('rebuild');
+  assert.equal(recovery.split('\non:\n')[1].split(/\n\S/)[0].trim(), 'workflow_dispatch:');
+  assert.match(recovery, /github.ref == 'refs\/heads\/main'/);
+  assert.match(recovery, /\(vars.NIXCACHE_GHCR_ROLLOUT \|\| 'enabled'\) == 'enabled'/);
+  assert.match(recovery, /vars.NIXCACHE_GHCR_ROLLOUT == 'acceptance'/);
+  assert.match(recovery, /^concurrency:\n  group: nixcache-operations\n  queue: max\n  cancel-in-progress: false$/m);
+  assert.deepEqual(recovery.match(/runs-on:.+/g), ['runs-on: ubuntu-latest']);
+  assert.match(recovery, /permissions:\n      contents: read\n      packages: write/);
+  assert.match(recovery, /uses: ZihanType\/nixcache-oci\/actions\/install@v14\.0\.0\s+[\s\S]*GITHUB_TOKEN: \$\{\{ github.token \}\}\s+run: nixcache rebuild-index\s*$/);
+  assert.doesNotMatch(recovery, /matrix:|secrets\.|checkout@|install-nix|build-cache|artifact@|id-token:|actions:|NIX_SIGNING|D1|worker|metadata-url|continue-on-error/);
+  for (const key of ['NIXCACHE_REPO','NIXCACHE_PUBLIC_KEY','NIXCACHE_REQUIRE_PRIVATE']) {
+    const expected = read('build').split('\n').find(line => line.startsWith('  ' + key + ': '));
+    assert.ok(expected && recovery.split('\n').includes(expected));
+  }
+});
+
+test('构建在检出私有输入和派发平台之前只读检查重建是否仍在暂停', () => {
+  const validate = read('build').split('\n  validate-runtime:')[1].split('\n  build-cache:')[0];
+  assert.match(validate, /packages: read[\s\S]+actions\/install@[\s\S]+GITHUB_TOKEN: \$\{\{ github.token \}\}\s+run: nixcache check-scheduling[\s\S]+PRIVATE_REPO_ACCESS_TOKEN/);
+  assert.doesNotMatch(validate, /packages: write|continue-on-error/);
+});
