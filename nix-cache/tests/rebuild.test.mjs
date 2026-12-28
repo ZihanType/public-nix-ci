@@ -13,7 +13,7 @@ test('同一互斥组内只用单台 Linux 手动重建，无旧索引、私有�
   assert.match(recovery, /^concurrency:\n  group: nixcache-operations\n  queue: max\n  cancel-in-progress: false$/m);
   assert.deepEqual(recovery.match(/runs-on:.+/g), ['runs-on: ubuntu-latest']);
   assert.match(recovery, /permissions:\n      contents: read\n      packages: write/);
-  assert.match(recovery, /uses: ZihanType\/nixcache-oci\/actions\/install@v14\.0\.2\s+[\s\S]*GITHUB_TOKEN: \$\{\{ github.token \}\}\s+run: nixcache rebuild-index\s*$/);
+  assert.match(recovery, /uses: ZihanType\/nixcache-oci\/actions\/install@v14\.0\.3\s+[\s\S]*GITHUB_TOKEN: \$\{\{ github.token \}\}\s+run: nixcache rebuild-index\s*$/);
   assert.doesNotMatch(recovery, /matrix:|secrets\.|checkout@|install-nix|build-cache|artifact@|id-token:|actions:|NIX_SIGNING|D1|worker|metadata-url|continue-on-error/);
   for (const key of ['NIXCACHE_REPO','NIXCACHE_PUBLIC_KEY','NIXCACHE_REQUIRE_PRIVATE']) {
     const expected = read('build').split('\n').find(line => line.startsWith('  ' + key + ': '));
