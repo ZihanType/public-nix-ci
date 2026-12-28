@@ -25,7 +25,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: ZihanType/nixcache-oci/actions/install@v14.0.1
+      - uses: ZihanType/nixcache-oci/actions/install@v14.0.2
       # 工具在 GHCR 持久记录暂停。失败和取消均不在工作流收尾时放行。
       - env:
           GITHUB_TOKEN: ${{ github.token }}
