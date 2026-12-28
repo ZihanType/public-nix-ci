@@ -1,0 +1,29 @@
+  @job@:
+    name: 复核归属并分批清理已覆盖的旧版本 · 第 @segment@ 段
+    needs: @previous@
+    if: inputs.operation == 'cleanup' && github.run_attempt == '1'@continue@
+    runs-on: ubuntu-latest
+    outputs:
+      more: ${{ steps.cleanup.outputs.more }}
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+@bootstrap@
+      - name: 回查原始尝试和密文，按原探针核实证明并逐批复查所有引用
+        id: cleanup
+        env:
+          CUTOVER_INPUTS: ${{ toJSON(inputs) }}
+          GH_TOKEN: ${{ github.token }}
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: node nix-cache/cutover/flow/cloud.mjs cleanup
+      - name: 中断时也保留加密进度
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cutover-progress-@segment@-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cutover/progress.enc
+          retention-days: 2
+          if-no-files-found: error
+@last@

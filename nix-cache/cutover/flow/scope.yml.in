@@ -1,0 +1,9 @@
+      - name: @step@
+        env:
+          ROUND: ${{ steps.@id@.outputs.round }}
+          SYSTEMS: ${{ steps.@id@.outputs.systems }}
+          ATTEMPTS: ${{ steps.@id@.outputs.attempts }}
+          COMPLETE: ${{ steps.@id@.outputs.complete }}
+          INPUT_ATTEMPT: ${{ needs.validate-runtime.outputs.input-attempt }}
+@result@
+        run: node nix-cache/cutover/flow/cloud.mjs @stage@

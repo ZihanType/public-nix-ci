@@ -1,0 +1,670 @@
+# 由 nix-cache/cutover/flow/generate.mjs 从日常构建生成。切换目标必须重新审查并生成。
+name: backup-nix-cache
+run-name: cutover ${{ inputs.operation }}
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        required: true
+        options: [migrate, cleanup]
+      source_run:
+        type: string
+        description: 首次迁移留空，接续填初次导入运行号，窗口不足重新构建或清理填最近验收运行号
+      source_attempt:
+        type: string
+        description: 导入接续限首次尝试 1，清理由本机脚本填写实际验收尝试
+      evidence_id:
+        type: string
+      proof:
+        type: string
+concurrency:
+  group: nixcache-operations
+  queue: max
+  cancel-in-progress: false
+permissions: {}
+env:
+  NIXCACHE_TOOL_SHA: 863b2a54be718463b17ce33ffba81374d0950936
+  CUTOVER_OPERATION: ${{ inputs.operation }}
+  NIXCACHE_ROLLOUT: ${{ vars.NIXCACHE_ROLLOUT }}
+  NIXCACHE_GHCR_ROLLOUT: ${{ vars.NIXCACHE_GHCR_ROLLOUT }}
+  NIXCACHE_REQUIRE_PRIVATE: 'true'
+  NIXCACHE_PREWARM: 'false'
+  NIXCACHE_OBSERVE: 'false'
+jobs:
+  guard:
+    name: 核实受信派发及旧任务排空
+    if: >-
+      github.repository == 'ZihanType/public-nix-ci' && github.repository_owner == 'ZihanType' &&
+      github.actor == 'ZihanType' && github.triggering_actor == 'ZihanType' &&
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
+      github.run_attempt == '1' && github.workflow_sha == github.sha
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      repo: ${{ steps.guard.outputs.repo }}
+      nonce: ${{ steps.guard.outputs.nonce }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - id: guard
+        env:
+          CUTOVER_INPUTS: ${{ toJSON(inputs) }}
+          GH_TOKEN: ${{ github.token }}
+        run: node nix-cache/cutover/flow/cloud.mjs gate
+
+  import:
+    needs: [guard]
+    if: inputs.operation == 'migrate' && github.run_attempt == '1'
+    name: 导入全部旧路径
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      NIXCACHE_REPO: ${{ needs.guard.outputs.repo }}
+      CUTOVER_NONCE: ${{ needs.guard.outputs.nonce }}
+    outputs:
+      public-key: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+        with:
+          repository: ZihanType/nixcache-oci
+          ref: ${{ env.NIXCACHE_TOOL_SHA }}
+          path: cutover-tool
+          persist-credentials: false
+      - name: 在临时源码副本构建一次性程序
+        run: |
+          umask 077
+          mkdir "$RUNNER_TEMP/cutover"
+          bash nix-cache/cutover/import/build.sh "$GITHUB_WORKSPACE/cutover-tool"
+      - uses: cachix/install-nix-action@v32
+      - uses: ZihanType/nixcache-oci/actions/install@v13.0.4
+        if: inputs.source_run == ''
+      - name: 使用原有一次性维护身份读取全部旧记录
+        if: inputs.source_run == ''
+        env:
+          NIXCACHE_METADATA_URL: https://nixcache-metadata.zihantype-nixcache.workers.dev
+          NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: |
+          umask 077
+          cd "$RUNNER_TEMP/cutover"
+          nixcache backup --output backup.enc >/dev/null 2>&1 ||
+            { echo '::error::无法用旧维护身份读取全部旧记录。'; exit 1; }
+          nixcache artifact open backup backup.enc backup.json >/dev/null 2>&1 ||
+            { echo '::error::无法核实本轮旧记录密文。'; exit 1; }
+      - name: 按原计划核实已提交的导入或按旧映射核实剩余归属
+        if: inputs.source_run != ''
+        env:
+          CUTOVER_INPUTS: ${{ toJSON(inputs) }}
+          GH_TOKEN: ${{ github.token }}
+          NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: node nix-cache/cutover/flow/cloud.mjs resume
+      - name: 在提交前验证旧正文、重查隔离并制定计划
+        if: inputs.source_run == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+          NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          NIXCACHE_PRIVATE_METRICS: 'true'
+          NIXCACHE_UPLOAD_JOURNAL: ${{ runner.temp }}/cutover/upload.jsonl
+        run: |
+          umask 077
+          cd "$RUNNER_TEMP/cutover"
+          ./nixcache-cutover prepare --input backup.json --output plan.enc
+      - name: 先交付加密计划
+        if: inputs.source_run == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: cutover-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cutover/plan.enc
+          retention-days: 2
+          if-no-files-found: error
+      - name: 条件提交并回读导入结果
+        if: inputs.source_run == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          NIXCACHE_PRIVATE_METRICS: 'true'
+          NIXCACHE_UPLOAD_JOURNAL: ${{ runner.temp }}/cutover/upload.jsonl
+        run: |
+          umask 077
+          cd "$RUNNER_TEMP/cutover"
+          ./nixcache-cutover commit --input plan.enc --output mapping.enc
+      - name: 保存加密映射
+        uses: actions/upload-artifact@v7
+        with:
+          name: cutover-mapping-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cutover/mapping.enc
+          retention-days: 2
+          if-no-files-found: error
+
+  validate-runtime:
+    needs: [guard, import]
+    if: success() && inputs.operation == 'migrate' && github.run_attempt == '1'
+    name: 检查缓存边界并发现构建平台
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+      input-attempt: ${{ steps.inputs.outputs.attempt }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      NIXCACHE_REPO: ${{ needs.guard.outputs.repo }}
+      CUTOVER_NONCE: ${{ needs.guard.outputs.nonce }}
+      NIXCACHE_PUBLIC_KEY: ${{ needs.import.outputs.public-key }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - uses: ZihanType/nixcache-oci/actions/install@v14.0.0
+      - name: 确认上次索引重建已通过探针验收
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: nixcache check-scheduling
+      - name: 检出本轮私有输入
+        env:
+          NIXCACHE_SOURCE_REFS: ${{ secrets.NIXCACHE_SOURCE_REFS }}
+          PRIVATE_REPO_ACCESS_TOKEN: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
+        run: |
+          mkdir nix-configs
+          cd nix-configs
+          bash ../nix-cache/checkout.sh || { echo '::error::无法检出本轮私有输入'; exit 1; }
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            access-tokens = github.com=${{ github.token }}
+      - name: 检查缓存读取路由与探针请求上限
+        run: node --test nix-cache/tests/*.test.mjs
+      - name: 从私有 flake 发现构建平台并核对 Runner 映射
+        id: plan
+        working-directory: nix-configs
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: bash ../nix-cache/private-run.sh plan node ../nix-cache/build-systems.mjs plan
+      - name: 强制两平台同时参与
+        env:
+          TARGETS: ${{ steps.plan.outputs.targets }}
+        run: |
+          jq -e 'map(.system) | sort == ["aarch64-darwin","x86_64-linux"]' <<< "$TARGETS" >/dev/null
+      - name: 加密本轮输入标识
+        id: inputs
+        working-directory: nix-configs
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: |
+          bash ../nix-cache/private-run.sh inputs node ../nix-cache/lock-file.mjs save
+          nixcache artifact seal inputs "$RUNNER_TEMP/input-id" "$RUNNER_TEMP/input.enc"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: 传递已认证的密文
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-inputs-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/input.enc
+            ${{ runner.temp }}/flake.lock.enc
+          retention-days: 2
+          if-no-files-found: error
+      - name: 保存加密构建诊断
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: diagnostic-plan-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/build-diagnostic.enc
+          retention-days: 7
+          if-no-files-found: ignore
+
+  build-cache:
+    needs: [guard, import, validate-runtime]
+    if: success() && inputs.operation == 'migrate' && github.run_attempt == '1'
+    name: Build ${{ matrix.target.system }}
+    runs-on: ${{ matrix.target.runner }}
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.validate-runtime.outputs.targets) }}
+    env:
+      NIXCACHE_REPO: ${{ needs.guard.outputs.repo }}
+      CUTOVER_NONCE: ${{ needs.guard.outputs.nonce }}
+      NIXCACHE_PUBLIC_KEY: ${{ needs.import.outputs.public-key }}
+      NIXCACHE_SYSTEM: ${{ matrix.target.system }}
+      # 各平台安装 Nix 时共用的第三方依赖缓存。
+      NIXCACHE_EXTRA_SUBSTITUTERS: >-
+        https://cache.soopy.moe
+        https://cache.numtide.com
+        https://nix-community.cachix.org
+        https://devenv.cachix.org
+      NIXCACHE_EXTRA_TRUSTED_PUBLIC_KEYS: >-
+        cache.soopy.moe-1:0RZVsQeR+GOh0VQI9rvnHz55nVXkFardDqfm4+afjPo=
+        niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=
+        nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=
+        devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
+
+    steps:
+      - name: 获取当前发布逻辑
+        uses: actions/checkout@v7
+        with:
+          path: public-ci-tools
+          persist-credentials: false
+      - name: 将发布逻辑移到构建源目录之外
+        run: mv public-ci-tools "$RUNNER_TEMP/public-ci"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - uses: ZihanType/nixcache-oci/actions/install@v14.0.0
+      - name: 平台检出前再次确认调度开放
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: nixcache check-scheduling
+      - name: 取回本轮加密输入
+        uses: actions/download-artifact@v8
+        with:
+          name: nixcache-inputs-attempt-${{ needs.validate-runtime.outputs.input-attempt }}
+          path: ${{ runner.temp }}
+      - name: 验证本轮输入来源
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: env -u NIXCACHE_SYSTEM nixcache artifact open inputs "$RUNNER_TEMP/input.enc" "$RUNNER_TEMP/input-id"
+      - name: 检出本轮私有提交
+        env:
+          PRIVATE_REPO_ACCESS_TOKEN: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
+        run: bash "$RUNNER_TEMP/public-ci/nix-cache/checkout.sh" || { echo '::error::无法检出指定的私有输入'; exit 1; }
+      - name: 验证私有提交及锁文件
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: bash "$RUNNER_TEMP/public-ci/nix-cache/private-run.sh" restore node "$RUNNER_TEMP/public-ci/nix-cache/lock-file.mjs" restore
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
+            extra-substituters = ${{ env.NIXCACHE_EXTRA_SUBSTITUTERS }}
+            extra-trusted-public-keys = ${{ env.NIXCACHE_PUBLIC_KEY }} ${{ env.NIXCACHE_EXTRA_TRUSTED_PUBLIC_KEYS }}
+            # 在上传前保留系统 derivation 及已实现的构建依赖。
+            keep-derivations = true
+            keep-outputs = true
+
+      - name: 启动 Runner 内的 GHCR 读取代理与后台上传
+        id: ghcr-proxy
+        env:
+          NIXCACHE_BUILD_TARGETS_SHA256_FILE: ${{ runner.temp }}/build-targets.sha256
+        uses: ZihanType/nixcache-oci/actions/proxy@v14.0.0
+        with:
+          operation: preload
+          repo: ${{ env.NIXCACHE_REPO }}
+          public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
+          input-id-file: ${{ runner.temp }}/input-id
+          build-targets: ${{ runner.temp }}/build-targets.json
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          upstream: https://cache.nixos.org
+
+      - name: 登记本轮平台构建目标与选定输出
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: bash "$RUNNER_TEMP/public-ci/nix-cache/private-run.sh" register node "$RUNNER_TEMP/public-ci/nix-cache/build-systems.mjs" register
+
+      - name: 等待目标核对和生产索引验签
+        uses: ZihanType/nixcache-oci/actions/proxy@v14.0.0
+        with:
+          operation: ready
+          repo: ${{ env.NIXCACHE_REPO }}
+          build-targets: ${{ runner.temp }}/build-targets.json
+
+      - name: 构建本平台全部配置并显示构建和下载计划
+        id: build
+        # 仅为捕获已实现的依赖继续执行，上传后恢复原构建失败结论。
+        continue-on-error: true
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        # 描述符 3 只接收构建脚本筛选后的计划，不公开原始 stdout、stderr 或探针计划。
+        run: bash "$RUNNER_TEMP/public-ci/nix-cache/private-run.sh" build node "$RUNNER_TEMP/public-ci/nix-cache/build-systems.mjs" build --live 3>&1
+
+      - name: 仅在取得本轮失败目标和加密诊断后继续捕获
+        if: steps.build.outcome == 'failure'
+        run: |
+          test -s "$RUNNER_TEMP/build-diagnostic.enc"
+          test -s "$RUNNER_TEMP/failed-build.json"
+          mv "$RUNNER_TEMP/failed-build.json" "$RUNNER_TEMP/build.json"
+
+      # 已启动的代理排空通知、补齐登记范围并自行创建探针，签名密钥只交付一次。
+      - name: 上传运行时及构建依赖并生成回执
+        id: capture
+        uses: ZihanType/nixcache-oci/actions/capture@v14.0.0
+        with:
+          repo: ${{ env.NIXCACHE_REPO }}
+          system: ${{ env.NIXCACHE_SYSTEM }}
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          input-id-file: ${{ runner.temp }}/input-id
+          build-json: ${{ runner.temp }}/build.json
+
+      - name: 已保存完整构建回执
+        if: steps.build.outcome == 'success' && steps.capture.outputs.result == 'complete'
+        run: echo '本平台构建成功，已保存回执。' >> "$GITHUB_STEP_SUMMARY"
+      - name: 已保存部分构建回执
+        if: steps.build.outcome == 'failure' && steps.capture.outputs.result == 'partial'
+        run: echo '本平台构建失败，已上传可用产物并保存回执。' >> "$GITHUB_STEP_SUMMARY"
+      - name: 本平台没有可发布的构建产物
+        if: steps.build.outcome == 'failure' && steps.capture.outputs.result == 'empty'
+        run: echo '本平台构建失败，没有已实现的产物。' >> "$GITHUB_STEP_SUMMARY"
+      - name: 停止 Runner 内的 GHCR 读取代理
+        if: always() && steps.ghcr-proxy.outcome == 'success'
+        uses: ZihanType/nixcache-oci/actions/proxy@v14.0.0
+        with:
+          operation: stop
+      - name: 保留原构建失败
+        if: "!cancelled() && steps.build.outcome == 'failure'"
+        run: exit 1
+      - name: 保存加密构建诊断
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: diagnostic-${{ matrix.target.system }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/build-diagnostic.enc
+          retention-days: 7
+          if-no-files-found: ignore
+
+  publish-index:
+    needs: [guard, import, validate-runtime, build-cache]
+    if: success() && inputs.operation == 'migrate' && github.run_attempt == '1'
+    name: 核对平台回执并统一发布
+    outputs:
+      round: ${{ steps.finish.outputs.round }}
+      verification: ${{ steps.finish.outputs.level }}
+      systems: ${{ steps.finish.outcome == 'success' && steps.finish.outputs.systems || '' }}
+      attempts: ${{ steps.finish.outputs.attempts }}
+      complete: ${{ steps.finish.outputs.complete }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      packages: write
+    env:
+      NIXCACHE_REPO: ${{ needs.guard.outputs.repo }}
+      CUTOVER_NONCE: ${{ needs.guard.outputs.nonce }}
+      NIXCACHE_PUBLIC_KEY: ${{ needs.import.outputs.public-key }}
+      SYSTEMS: ${{ join(fromJSON(needs.validate-runtime.outputs.targets).*.system, ',') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - name: 核对各平台实际构建结果和回执来源
+        id: receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node -p 'JSON.stringify({attempt:Number(process.env.GITHUB_RUN_ATTEMPT),startedAtMs:Date.now()})' > "$RUNNER_TEMP/publication-start.json" ||
+            echo '::warning::统一发布缺少开始时刻。'
+          node nix-cache/publication.mjs
+      - name: 限定本次两平台完整回执
+        env:
+          ROUND: ${{ steps.receipts.outputs.round }}
+          SYSTEMS: ${{ steps.receipts.outputs.systems }}
+          ATTEMPTS: ${{ steps.receipts.outputs.attempts }}
+          COMPLETE: ${{ steps.receipts.outputs.complete }}
+          INPUT_ATTEMPT: ${{ needs.validate-runtime.outputs.input-attempt }}
+        run: node nix-cache/cutover/flow/cloud.mjs receipts
+      - name: 统一提交本轮生产索引与账本
+        id: finish
+        uses: ZihanType/nixcache-oci/actions/finish@v14.0.0
+        with:
+          repo: ${{ env.NIXCACHE_REPO }}
+          public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          publish-job: 核对平台回执并统一发布
+          round: ${{ steps.receipts.outputs.round }}
+          input-attempt: ${{ needs.validate-runtime.outputs.input-attempt }}
+          systems: ${{ env.SYSTEMS }}
+          receipt-attempts: ${{ steps.receipts.outputs.attempts }}
+          reason: manual
+      - name: 确认本轮原子提交
+        env:
+          ROUND: ${{ steps.finish.outputs.round }}
+          SYSTEMS: ${{ steps.finish.outputs.systems }}
+          ATTEMPTS: ${{ steps.finish.outputs.attempts }}
+          COMPLETE: ${{ steps.finish.outputs.complete }}
+          INPUT_ATTEMPT: ${{ needs.validate-runtime.outputs.input-attempt }}
+          LEVEL: ${{ steps.finish.outputs.level }}
+          OPERATION: ${{ steps.finish.outputs.operation }}
+          FAILED: ${{ steps.finish.outputs.failed }}
+        run: node nix-cache/cutover/flow/cloud.mjs commit
+
+  verify-publication:
+    needs: [guard, import, validate-runtime, publish-index]
+    if: success() && inputs.operation == 'migrate' && github.actor == 'ZihanType' && github.triggering_actor == 'ZihanType' && github.workflow_sha == github.sha && needs.publish-index.outputs.round == '1'
+    name: 按原始快照验收缓存
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      NIXCACHE_REPO: ${{ needs.guard.outputs.repo }}
+      CUTOVER_NONCE: ${{ needs.guard.outputs.nonce }}
+      NIXCACHE_PUBLIC_KEY: ${{ needs.import.outputs.public-key }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - uses: cachix/install-nix-action@v32
+      - uses: ZihanType/nixcache-oci/actions/install@v14.0.0
+      - name: 核对原快照、探针与归档 · ${{ needs.publish-index.outputs.verification }}
+        id: verify
+        uses: ZihanType/nixcache-oci/actions/verify@v14.0.0
+        with:
+          repo: ${{ env.NIXCACHE_REPO }}
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
+          round: ${{ needs.publish-index.outputs.round }}
+          receipt-attempts: ${{ needs.publish-index.outputs.attempts }}
+      - name: 全平台完整验收通过 · GHCR
+        if: needs.publish-index.result == 'success' && needs.publish-index.outputs.complete == 'true' && needs.publish-index.outputs.verification == 'full'
+        run: echo '所有平台的系统根产物已通过完整验收。' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@v8
+        with:
+          name: cutover-mapping-1
+          path: ${{ runner.temp }}/cutover
+      - name: 绑定本轮双平台回执、导入映射与冻结快照
+        id: evidence
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: |
+          mv "$RUNNER_TEMP/snapshot.enc" "$RUNNER_TEMP/cutover/snapshot.enc"
+          node nix-cache/cutover/flow/cloud.mjs evidence
+      - name: 保存清理证据
+        id: transfer
+        uses: actions/upload-artifact@v7
+        with:
+          name: cutover-evidence-${{ github.run_attempt }}-${{ env.CUTOVER_NONCE }}
+          path: ${{ runner.temp }}/cutover/evidence.enc
+          retention-days: 2
+          if-no-files-found: error
+      - name: 结束云端迁移，记录实际验收尝试与最晚复验时间
+        env:
+          EVIDENCE_ID: ${{ steps.transfer.outputs.artifact-id }}
+          UNTIL: ${{ steps.evidence.outputs.until }}
+        run: |
+          {
+            echo "[本轮迁移]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT)"
+            echo "请在 $UNTIL 前接续。材料提前失效时保留旧清单。"
+            echo "\`node nix-cache/cutover/flow/local.mjs resume $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $EVIDENCE_ID\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    name: 复核归属并分批清理已覆盖的旧版本 · 第 1 段
+    needs: guard
+    if: inputs.operation == 'cleanup' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    outputs:
+      more: ${{ steps.cleanup.outputs.more }}
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+        with:
+          repository: ZihanType/nixcache-oci
+          ref: ${{ env.NIXCACHE_TOOL_SHA }}
+          path: cutover-tool
+          persist-credentials: false
+      - name: 在临时源码副本构建一次性程序
+        run: |
+          umask 077
+          mkdir "$RUNNER_TEMP/cutover"
+          bash nix-cache/cutover/import/build.sh "$GITHUB_WORKSPACE/cutover-tool"
+      - name: 回查原始尝试和密文，按原探针核实证明并逐批复查所有引用
+        id: cleanup
+        env:
+          CUTOVER_INPUTS: ${{ toJSON(inputs) }}
+          GH_TOKEN: ${{ github.token }}
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: node nix-cache/cutover/flow/cloud.mjs cleanup
+      - name: 中断时也保留加密进度
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cutover-progress-1-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cutover/progress.enc
+          retention-days: 2
+          if-no-files-found: error
+
+  cleanup-2:
+    name: 复核归属并分批清理已覆盖的旧版本 · 第 2 段
+    needs: cleanup
+    if: inputs.operation == 'cleanup' && github.run_attempt == '1' && needs.cleanup.result == 'success' && needs.cleanup.outputs.more == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      more: ${{ steps.cleanup.outputs.more }}
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+        with:
+          repository: ZihanType/nixcache-oci
+          ref: ${{ env.NIXCACHE_TOOL_SHA }}
+          path: cutover-tool
+          persist-credentials: false
+      - name: 在临时源码副本构建一次性程序
+        run: |
+          umask 077
+          mkdir "$RUNNER_TEMP/cutover"
+          bash nix-cache/cutover/import/build.sh "$GITHUB_WORKSPACE/cutover-tool"
+      - name: 回查原始尝试和密文，按原探针核实证明并逐批复查所有引用
+        id: cleanup
+        env:
+          CUTOVER_INPUTS: ${{ toJSON(inputs) }}
+          GH_TOKEN: ${{ github.token }}
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: node nix-cache/cutover/flow/cloud.mjs cleanup
+      - name: 中断时也保留加密进度
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cutover-progress-2-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cutover/progress.enc
+          retention-days: 2
+          if-no-files-found: error
+
+  cleanup-3:
+    name: 复核归属并分批清理已覆盖的旧版本 · 第 3 段
+    needs: cleanup-2
+    if: inputs.operation == 'cleanup' && github.run_attempt == '1' && needs.cleanup-2.result == 'success' && needs.cleanup-2.outputs.more == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      more: ${{ steps.cleanup.outputs.more }}
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+        with:
+          repository: ZihanType/nixcache-oci
+          ref: ${{ env.NIXCACHE_TOOL_SHA }}
+          path: cutover-tool
+          persist-credentials: false
+      - name: 在临时源码副本构建一次性程序
+        run: |
+          umask 077
+          mkdir "$RUNNER_TEMP/cutover"
+          bash nix-cache/cutover/import/build.sh "$GITHUB_WORKSPACE/cutover-tool"
+      - name: 回查原始尝试和密文，按原探针核实证明并逐批复查所有引用
+        id: cleanup
+        env:
+          CUTOVER_INPUTS: ${{ toJSON(inputs) }}
+          GH_TOKEN: ${{ github.token }}
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: node nix-cache/cutover/flow/cloud.mjs cleanup
+      - name: 中断时也保留加密进度
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cutover-progress-3-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cutover/progress.enc
+          retention-days: 2
+          if-no-files-found: error
+      - name: 未清理完毕时保留原始证据，要求重新核验
+        if: steps.cleanup.outputs.more == 'true'
+        run: |
+          echo '::error::已停止后续删除。请核对各段加密进度，并在原始证据仍有效时从本机重新接续。'
+          exit 1

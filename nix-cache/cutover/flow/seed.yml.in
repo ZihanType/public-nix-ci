@@ -1,0 +1,66 @@
+@candidate@
+      - uses: actions/checkout@v7
+        with:
+          repository: ZihanType/nixcache-oci
+          ref: 894c7102a7aec74d24dea30ba15de422b06aa1c9
+          path: sample-tool
+          persist-credentials: false
+      - name: 在独立目录生成本轮演练签名密钥
+        id: keys
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: |
+          mv sample-tool "$RUNNER_TEMP/nixcache-v13"
+          node nix-cache/cutover/flow/cloud.mjs keys
+      - name: 仅以密文交付本轮临时签名材料
+        uses: actions/upload-artifact@v7
+        with:
+          name: cutover-signing-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cutover/signing.enc
+          retention-days: 1
+          if-no-files-found: error
+      - name: 只为本次种子和导入取回临时签名材料
+        id: signing
+        env:
+          NIXCACHE_PUBLIC_KEY: ${{ steps.keys.outputs.public-key }}
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: node nix-cache/cutover/flow/cloud.mjs signing
+      - name: 构建并种入旧版合成样本
+        id: seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIXCACHE_PUBLIC_KEY: ${{ steps.keys.outputs.public-key }}
+        run: |
+          NIX_SIGNING_KEY=$(cat "$RUNNER_TEMP/cutover/signing.key")
+          export NIX_SIGNING_KEY
+          bash nix-cache/cutover/drill/seed-v13.sh "$RUNNER_TEMP/cutover/backup.json"
+      - name: 失败也只保存加密的样本归属和诊断
+        if: failure() && steps.seed.outcome == 'failure'
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: |
+          cd "$RUNNER_TEMP/cutover"
+          for file in ownership seed-diagnostic; do
+            if [[ -f $file.json ]]; then nixcache artifact seal diagnostic "$file.json" "$file.enc"; fi
+          done
+      - uses: actions/upload-artifact@v7
+        if: failure() && steps.seed.outcome == 'failure'
+        with:
+          name: cutover-seed-failure-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cutover/ownership.enc
+            ${{ runner.temp }}/cutover/seed-diagnostic.enc
+          retention-days: 2
+          if-no-files-found: ignore
+      - name: 单独密封样本归属
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: |
+          cd "$RUNNER_TEMP/cutover"
+          nixcache artifact seal diagnostic ownership.json ownership.enc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cutover-ownership-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cutover/ownership.enc
+          retention-days: 2
+          if-no-files-found: error

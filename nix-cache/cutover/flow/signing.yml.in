@@ -1,0 +1,23 @@
+      - uses: actions/download-artifact@v8
+        with:
+          name: cutover-signing-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cutover
+      - name: 仅向本轮后台上传代理交付临时签名密钥
+        id: signing
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: |
+          node "$RUNNER_TEMP/public-ci/nix-cache/cutover/flow/cloud.mjs" signing
+          # 仅候选副本将临时文件交给原 Action 的进程入口，仍由其经 stdin 交付原生代理。
+          cd cutover-tool/actions/proxy
+          mv session.sh original.sh
+          cat > session.sh <<'SCRIPT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ $1 == preload ]]; then
+            NIXCACHE_PROXY_SIGNING_KEY=$(cat "$RUNNER_TEMP/cutover/signing.key")
+            export NIXCACHE_PROXY_SIGNING_KEY
+            unlink "$RUNNER_TEMP/cutover/signing.key"
+          fi
+          exec bash "$(dirname "$0")/original.sh" "$@"
+          SCRIPT

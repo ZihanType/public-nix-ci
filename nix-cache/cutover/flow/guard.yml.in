@@ -1,0 +1,64 @@
+# 由 nix-cache/cutover/flow/generate.mjs 从日常构建生成。切换目标必须重新审查并生成。
+name: backup-nix-cache
+run-name: cutover ${{ inputs.operation }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        required: true
+        options: [migrate, cleanup]
+      source_run:
+        type: string
+        description: 首次迁移留空，接续填初次导入运行号，窗口不足重新构建或清理填最近验收运行号
+      source_attempt:
+        type: string
+        description: 导入接续限首次尝试 1，清理由本机脚本填写实际验收尝试
+      evidence_id:
+        type: string
+      proof:
+        type: string
+
+concurrency:
+  group: nixcache-operations
+  queue: max
+  cancel-in-progress: false
+
+permissions: {}
+env:
+  NIXCACHE_TOOL_SHA: @source@
+  CUTOVER_OPERATION: ${{ inputs.operation }}
+  NIXCACHE_ROLLOUT: ${{ vars.NIXCACHE_ROLLOUT }}
+  NIXCACHE_GHCR_ROLLOUT: ${{ vars.NIXCACHE_GHCR_ROLLOUT }}
+  NIXCACHE_REQUIRE_PRIVATE: 'true'
+  NIXCACHE_PREWARM: 'false'
+  NIXCACHE_OBSERVE: 'false'
+
+jobs:
+  guard:
+    name: 核实受信派发及旧任务排空
+    if: >-
+      github.repository == 'ZihanType/public-nix-ci' && github.repository_owner == 'ZihanType' &&
+      github.actor == 'ZihanType' && github.triggering_actor == 'ZihanType' &&
+      github.ref == 'refs/heads/@branch@' && github.event_name == 'workflow_dispatch' &&
+      github.run_attempt == '1' && github.workflow_sha == github.sha
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      repo: ${{ steps.guard.outputs.repo }}
+      nonce: ${{ steps.guard.outputs.nonce }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - id: guard
+        env:
+          CUTOVER_INPUTS: ${{ toJSON(inputs) }}
+          GH_TOKEN: ${{ github.token }}
+        run: node nix-cache/cutover/flow/cloud.mjs gate

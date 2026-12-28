@@ -1,0 +1,29 @@
+      - uses: actions/download-artifact@v8
+        with:
+          name: cutover-mapping-1
+          path: ${{ runner.temp }}/cutover
+      - name: 绑定本轮双平台回执、导入映射与冻结快照
+        id: evidence
+        env:
+          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+        run: |
+          mv "$RUNNER_TEMP/snapshot.enc" "$RUNNER_TEMP/cutover/snapshot.enc"
+          node nix-cache/cutover/flow/cloud.mjs evidence
+      - name: 保存清理证据
+        id: transfer
+        uses: actions/upload-artifact@v7
+        with:
+          name: cutover-evidence-${{ github.run_attempt }}-${{ env.CUTOVER_NONCE }}
+          path: ${{ runner.temp }}/cutover/evidence.enc
+          retention-days: 2
+          if-no-files-found: error
+      - name: 结束云端迁移，记录实际验收尝试与最晚复验时间
+        env:
+          EVIDENCE_ID: ${{ steps.transfer.outputs.artifact-id }}
+          UNTIL: ${{ steps.evidence.outputs.until }}
+        run: |
+          {
+            echo "[本轮迁移]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT)"
+            echo "请在 $UNTIL 前接续。材料提前失效时保留旧清单。"
+            echo "\`node nix-cache/cutover/flow/local.mjs resume $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $EVIDENCE_ID\`"
+          } >> "$GITHUB_STEP_SUMMARY"
