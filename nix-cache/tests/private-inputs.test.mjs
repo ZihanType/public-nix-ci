@@ -128,7 +128,7 @@ test('原生程序与工作流一起升级，可直接执行调度检查、重�
   const options = {encoding:'utf8', env:{PATH:process.env.PATH}};
   const version = spawnSync('nixcache',['--version'],options);
   if (version.error?.code === 'ENOENT' && !process.env.GITHUB_ACTIONS) return t.skip('本地未安装原生工具');
-  assert.equal(version.stdout?.trim(),'nixcache 14.0.0');
+  assert.equal(version.stdout?.trim(),'nixcache 14.0.1');
   const commands = {
     'check-scheduling':['--rebuilt-at'], 'rebuild-index':[], 'snapshot retries':[], 'snapshot repair-recovered':[],
     'snapshot repair':['--claim-retry','--input','--diagnostics','--source-run','--source-attempt'],
