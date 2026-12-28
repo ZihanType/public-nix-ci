@@ -1,6 +1,0 @@
-      - uses: actions/checkout@v7
-        with:
-          repository: ZihanType/nixcache-oci
-          ref: ${{ env.NIXCACHE_TOOL_SHA }}
-          path: cutover-tool
-          persist-credentials: false

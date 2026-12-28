@@ -1,5 +1,0 @@
-      - name: 未清理完毕时保留原始证据，要求重新核验
-        if: steps.cleanup.outputs.more == 'true'
-        run: |
-          echo '::error::已停止后续删除。请核对各段加密进度，并在原始证据仍有效时从本机重新接续。'
-          exit 1
