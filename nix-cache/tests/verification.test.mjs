@@ -1,4 +1,8 @@
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { evidence, selectVerification } from '../verification.mjs';
 
@@ -84,7 +88,7 @@ test('固定标题只在全平台完整验收步骤和作业都成功时计入�
 });
 
 test('只读包创建时间、已提交账本和不同尝试的任务，跳过本次运行，命中即停止', async () => {
-  const env = {NIXCACHE_REPO:'owner/cache',GITHUB_REPOSITORY:'owner/public',GITHUB_RUN_ID:'5',GITHUB_EVENT_NAME:'schedule'};
+  const env = {repo:'owner/cache',GITHUB_REPOSITORY:'owner/public',GITHUB_RUN_ID:'5',GITHUB_EVENT_NAME:'schedule'};
   const requests = [];
   const fixture = path => {
     requests.push(path);
@@ -103,7 +107,7 @@ test('只读包创建时间、已提交账本和不同尝试的任务，跳过�
 });
 
 test('历史读取按最近更新时间分批，失败重跑记录优先于较早创建的运行', async () => {
-  const env = {NIXCACHE_REPO:'owner/cache',GITHUB_REPOSITORY:'owner/public',GITHUB_RUN_ID:'9',GITHUB_EVENT_NAME:'schedule'};
+  const env = {repo:'owner/cache',GITHUB_REPOSITORY:'owner/public',GITHUB_RUN_ID:'9',GITHUB_EVENT_NAME:'schedule'};
   const jobs = [];
   const result = await evidence(env,now,async path=>{
     if (path.startsWith('users/')) return {name:'cache/nix-cache',visibility:'private',created_at:new Date(now-7*day).toISOString()};
@@ -119,7 +123,7 @@ test('历史读取按最近更新时间分批，失败重跑记录优先于较�
 });
 
 test('以生产账本为准，已开放调度但工作流中断或较早创建的重建重跑后均需完整验收', async () => {
-  const env = {NIXCACHE_REPO:'owner/cache', GITHUB_REPOSITORY:'owner/public', GITHUB_RUN_ID:'10', GITHUB_EVENT_NAME:'schedule'};
+  const env = {repo:'owner/cache', GITHUB_REPOSITORY:'owner/public', GITHUB_RUN_ID:'10', GITHUB_EVENT_NAME:'schedule'};
   const fixture = path => {
     if (path.startsWith('users/')) return {name:'cache/nix-cache',visibility:'private',created_at:new Date(now-7*day).toISOString()};
     if (path.includes('rebuild-nix-cache.yml')) throw Error('验收判据不依赖成功重建工作流的创建顺序');
@@ -132,4 +136,33 @@ test('以生产账本为准，已开放调度但工作流中断或较早创建�
     if (choice==='rollout') assert.equal(choose(record.history,{event:'workflow_dispatch',created:record.created}),'rollout');
   }
   await assert.rejects(evidence(env,now,fixture,async()=>{throw Error('调度标记回读失败');}));
+});
+
+test('选择验收级别时仅按指定目标和输入令牌查询生产账本与运行历史',t=>{
+  const dir = mkdtempSync(join(tmpdir(),'verify-token-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const executable = (name,body) => writeFileSync(join(dir,name),'#!/bin/bash\nset -eu\n'+body,{mode:0o700});
+  executable('gh',`
+    [[ "$GH_HOST" == github.com && "$GH_TOKEN" == fixture-token && -z "\${GITHUB_TOKEN-}" ]]
+    case "$*" in
+      'api users/owner/packages/container/cache%2Fnix-cache') echo '{"name":"cache/nix-cache","visibility":"private","created_at":"2020-01-01T00:00:00Z"}' ;;
+      'api repos/owner/ci/actions/workflows/build-nix-cache.yml/runs?branch=main&per_page=100') echo '{"workflow_runs":[]}' ;;
+      *) exit 1 ;;
+    esac
+  `);
+  executable('nixcache',`
+    [[ "$*" == 'check-scheduling --rebuilt-at --repo owner/cache --github-token-stdin' ]]
+    [[ -z "\${GITHUB_TOKEN-}\${GH_TOKEN-}" && "$(cat)" == fixture-token ]]
+    echo 'null'
+  `);
+  const env = {PATH:dir+':'+process.env.PATH, GITHUB_REPOSITORY:'owner/ci', GITHUB_RUN_ID:'5',
+    GITHUB_OUTPUT:join(dir,'output'), GITHUB_EVENT_NAME:'schedule', GH_TOKEN:'other',GITHUB_TOKEN:'other',
+    NIXCACHE_REPO:'other/package', GH_HOST:'other.invalid'};
+  const check = input => spawnSync(process.execPath,['nix-cache/verification.mjs','owner/cache','auto'],
+    {input,env,encoding:'utf8'});
+  assert.notEqual(check('').status,0);
+  const result = check('fixture-token\n');
+  assert.equal(result.status,0,result.stderr);
+  assert.doesNotMatch(result.stdout + result.stderr,/fixture-token|other/);
+  assert.equal(readFileSync(env.GITHUB_OUTPUT,'utf8'),'reason=rollout\n');
 });

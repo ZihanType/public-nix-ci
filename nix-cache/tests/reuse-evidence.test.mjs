@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { copyEvents } from '../reuse-evidence.mjs';
 test('只接受已结束复制活动，来源冲突记为未知，保留计划消息',()=>{
-  const {line,copies}=copyEvents(), messages=[];
+  const {line,copies}=copyEvents('37515'), messages=[];
   const path='/nix/store/'+'a'.repeat(32)+'-path';
   const event = data => line('@nix '+JSON.stringify(data),s=>messages.push(s));
   event({action:'msg',msg:'plan\nnext'});

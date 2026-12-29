@@ -10,9 +10,8 @@ on:
 permissions: {}
 
 env:
-  NIXCACHE_REQUIRE_PRIVATE: 'true'
-  NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
-  NIXCACHE_REPO: zihantype/public-nix-ci-private
+  CACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+  CACHE_REPO: zihantype/public-nix-ci-private
 
 jobs:
   repair-recovered:
@@ -31,8 +30,11 @@ jobs:
     steps:
       - uses: ZihanType/nixcache-oci/actions/install@v14.0.3
       - env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: nixcache snapshot repair-recovered
+          CACHE_TOKEN: ${{ github.token }}
+        run: |
+          export -n CACHE_TOKEN
+          nixcache snapshot repair-recovered --repo "$CACHE_REPO" --public-key "$CACHE_PUBLIC_KEY" \
+            --run-repository "$GITHUB_REPOSITORY" --github-token-stdin <<<"${CACHE_TOKEN:?}"
 
   repair:
     concurrency:
@@ -99,14 +101,18 @@ jobs:
       - name: 以独立身份复核原快照、当前签名条目和 GHCR 实物
         if: steps.evidence.outputs.artifact != ''
         env:
-          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
-          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          CACHE_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ github.event.workflow_run.id }}
           SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
+          export -n CACHE_TOKEN ARTIFACT_KEY
           cd "$RUNNER_TEMP/repair"
           nixcache snapshot repair --input snapshot.enc --diagnostics verify-diagnostic.enc \
-            --source-run "$SOURCE_RUN" --source-attempt "$SOURCE_ATTEMPT"
+            --source-run "$SOURCE_RUN" --source-attempt "$SOURCE_ATTEMPT" \
+            --repo "$CACHE_REPO" --public-key "$CACHE_PUBLIC_KEY" --run-repository "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --github-token-file /dev/fd/8 --artifact-key-file /dev/fd/7 8<<<"${CACHE_TOKEN:?}" 7<<<"${ARTIFACT_KEY:?}"
       # 同一个写作业串行领取。成功的后续构建也可能刚补传了原快照所需的归档。
       # workflow_run 的 github.sha 来自受信默认分支，不执行事件所携带的源版本。
       - uses: actions/checkout@v7
@@ -115,10 +121,16 @@ jobs:
           persist-credentials: false
       - id: claim
         env:
-          NIXCACHE_ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
-          GITHUB_TOKEN: ${{ github.token }}
-          GH_TOKEN: ${{ github.token }}
-        run: node nix-cache/reverify.mjs claim
+          ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          CACHE_TOKEN: ${{ github.token }}
+        run: |
+          export -n CACHE_TOKEN ARTIFACT_KEY
+          umask 077
+          credentials=$(mktemp -d "$RUNNER_TEMP/reverify.XXXXXX")
+          trap 'rm -rf "$credentials"' EXIT
+          printf '%s' "${CACHE_TOKEN:?}" > "$credentials/token"
+          printf '%s' "${ARTIFACT_KEY:?}" > "$credentials/key"
+          node nix-cache/reverify.mjs claim "$CACHE_REPO" "$CACHE_PUBLIC_KEY" "$credentials"
 
   dispatch:
     needs: repair

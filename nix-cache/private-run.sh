@@ -3,25 +3,38 @@
 set -euo pipefail
 umask 077
 stage=$1
-shift
-nixcache artifact check-key
+context=(--repo "${2:?需要缓存目标}" --run-repository "${GITHUB_REPOSITORY:?}"
+  --run-id "${GITHUB_RUN_ID:?}" --run-attempt "${GITHUB_RUN_ATTEMPT:?}")
+if [[ -n "$3" ]]; then context+=(--system "$3"); fi
+shift 3
+# 密钥仅通过专用描述符交付，构建和压缩进程不继承它们。
+export -n ARTIFACT_KEY LOCK_KEY
+artifact() {
+  nixcache artifact "$@" --artifact-key-file /dev/fd/7 7<<<"${ARTIFACT_KEY:?缺少附件密钥}"
+}
+artifact check-key
 work=$(mktemp -d "$RUNNER_TEMP/build-log.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 log="$work/command.log"
-if [[ "$stage" == build ]]; then export NIXCACHE_BUILD_LOG_DIR="$work"; fi
+if [[ "$stage" == build ]]; then set -- "$@" --log-dir "$work"; fi
 status=0
-env -u NIXCACHE_ARTIFACT_KEY -u GITHUB_STEP_SUMMARY "$@" >"$log" 2>&1 || status=$?
+unset GITHUB_STEP_SUMMARY
+if [[ "$stage" == inputs || "$stage" == restore ]]; then
+  "$@" 8<<<"${LOCK_KEY-}" >"$log" 2>&1 || status=$?
+else
+  "$@" >"$log" 2>&1 || status=$?
+fi
 
 # 仅完整密文可移入上传目录。压缩、密封及文件操作的错误可能带有私有路径。
 seal_log() {
   local name=$1 size
-  # v14.0.3 将整个输入和密文同时放入内存。单份压缩件最多 128 MiB，
+  # 密封时整个输入和密文同时驻留内存。单份压缩件最多 128 MiB，
   # 按三份缓冲估算把密封阶段的额外内存控制在约 384 MiB。
   local limit=$((128 * 1024 * 1024))
-  env -u NIXCACHE_ARTIFACT_KEY gzip -1 -n -c "$work/$name" >"$work/$name.gz" || return 1
+  gzip -1 -n -c "$work/$name" >"$work/$name.gz" || return 1
   size=$(wc -c <"$work/$name.gz") || return 1
   (( size > 0 && size <= limit )) || return 1
-  nixcache artifact seal diagnostic "$work/$name.gz" "$work/$name.gz.enc" || return 1
+  artifact seal diagnostic "$work/$name.gz" "$work/$name.gz.enc" "${context[@]}" || return 1
   mv "$work/$name.gz.enc" "$output/$name.gz.enc"
 }
 
@@ -31,7 +44,7 @@ if (( status )); then
   if [[ -f "$work/events.pending" ]]; then
     cat "$log" >>"$work/events.pending" && log="$work/events.pending"
   fi
-  if ! nixcache artifact seal diagnostic "$log" "$work/diagnostic.enc" ||
+  if ! artifact seal diagnostic "$log" "$work/diagnostic.enc" "${context[@]}" ||
      ! mv "$work/diagnostic.enc" "$RUNNER_TEMP/build-diagnostic.enc"; then
     echo '::warning::构建失败诊断缺失。'
   fi

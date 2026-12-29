@@ -15,7 +15,21 @@ function valid({run,attempt,round,frozenAt}) {
     id(frozenAt) && elapsed >= 0 && elapsed < 24*60*60;
 }
 function invoke(tool,args,cwd) {
-  return execFileSync(tool,args,{cwd,encoding:'utf8',stdio:'pipe'});
+  if (tool === 'nixcache') {
+    args.push('--repo',repo,'--public-key',key,'--run-repository',env.GITHUB_REPOSITORY,
+      '--run-id',env.GITHUB_RUN_ID,'--run-attempt',env.GITHUB_RUN_ATTEMPT,
+      '--github-token-file',join(credentials,'token'));
+    if (args[1] === 'repair') args.push('--artifact-key-file',join(credentials,'key'));
+  }
+  const child = {...env};
+  delete child.GITHUB_TOKEN;
+  delete child.GH_TOKEN;
+  if (tool === 'gh') {
+    child.GH_HOST = 'github.com';
+    child.GH_TOKEN = planning ? readFileSync(join(credentials,'token'),'utf8').trim() : env.GH_TOKEN;
+    if (!child.GH_TOKEN?.trim()) throw Error('缺少作业令牌');
+  }
+  return execFileSync(tool,args,{cwd,env:child,encoding:'utf8',stdio:'pipe'});
 }
 const api = (path,...args) => JSON.parse(invoke('gh',['api',base+path,...args]));
 const pages = (path,key) => api(path+'?per_page=100','--paginate','--slurp').flatMap(page => page[key]);
@@ -63,9 +77,10 @@ function claim(plan,names) {
   }
 }
 
-const mode = process.argv[2];
+const [mode,repo,key,credentials] = process.argv.slice(2);
 if (!['claim','dispatch'].includes(mode)) throw Error('无效复验阶段');
 const planning = mode === 'claim';
+if (planning && (!repo || !key || !credentials)) throw Error('缺少缓存目标、可信公钥或凭据目录');
 const plans = [];
 let candidates;
 try {

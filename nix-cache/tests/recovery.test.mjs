@@ -58,7 +58,7 @@ test('重跑单平台、只重跑发布和安排恢复均重新核对开关，�
   for (const name of ['validate-runtime','build-cache','publish-index','plan-recovery']) {
     assert.match(job(name),/vars.NIXCACHE_GHCR_ROLLOUT .*'enabled'[\s\S]*'acceptance' && !inputs.prewarm[\s\S]*repository_dispatch[\s\S]*workflow_dispatch/,name);
   }
-  assert.match(job('build-cache'), /run: nixcache check-scheduling[\s\S]*artifact open inputs[\s\S]*PRIVATE_REPO_ACCESS_TOKEN/);
+  assert.match(job('build-cache'), /nixcache check-scheduling --repo "\$CACHE_REPO" --github-token-stdin[\s\S]*artifact open inputs[\s\S]*PRIVATE_REPO_ACCESS_TOKEN/);
   assert.match(job('publish-index'), /vars.NIXCACHE_GHCR_ROLLOUT[\s\S]*node nix-cache\/publication.mjs[\s\S]*actions\/finish/);
   assert.doesNotMatch(job('verify-publication'), /NIXCACHE_GHCR_ROLLOUT|check-scheduling/);
   assert.match(workflow('recover'), /NIXCACHE_GHCR_ROLLOUT: .*vars.NIXCACHE_GHCR_ROLLOUT/);

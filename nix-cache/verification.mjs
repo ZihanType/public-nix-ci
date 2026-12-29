@@ -1,7 +1,7 @@
 // ADR-0018、ADR-0024。只在首次冻结前选择验收级别，只读重试沿用加密快照。
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const workflow = 'build-nix-cache.yml';
@@ -37,20 +37,25 @@ export function selectVerification({ now, created, event, requested, history }) 
 }
 
 const run = promisify(execFile);
-async function api(path) {
+async function api(path,token) {
   // 只读，禁止将包或任务的原始响应写入公开日志。
-  const { stdout } = await run('gh', ['api',path], {timeout:15000,maxBuffer:8*1024*1024});
+  const { stdout } = await run('gh', ['api',path], {
+    timeout:15000,maxBuffer:8*1024*1024,
+    env:{...process.env,GH_HOST:'github.com',GH_TOKEN:token,GITHUB_TOKEN:undefined},
+  });
   return JSON.parse(stdout);
 }
 
 // 仅为选择级别读取生产账本，沿用历史查询的单请求等待上限，失败时完整验收。
-async function rebuiltAt() {
-  const { stdout } = await run('nixcache',['check-scheduling','--rebuilt-at'],{timeout:15000});
+async function rebuiltAt(repo,token) {
+  const stdout = execFileSync('nixcache',['check-scheduling','--rebuilt-at','--repo',repo,'--github-token-stdin'],{
+    timeout:15000,input:token,env:{...process.env,GH_TOKEN:undefined,GITHUB_TOKEN:undefined},stdio:'pipe',
+  });
   return JSON.parse(stdout);
 }
 
-export async function evidence(env, now, read=api, rebuilt=rebuiltAt) {
-  const [owner, repo] = env.NIXCACHE_REPO.split('/');
+export async function evidence(env, now, read, rebuilt) {
+  const [owner, repo] = env.repo.split('/');
   // 当前缓存属于用户账户。原名重建后旧包的验收不得解除首次完整验收。
   const name = repo + '/nix-cache';
   const base = 'repos/' + env.GITHUB_REPOSITORY + '/actions/';
@@ -58,7 +63,7 @@ export async function evidence(env, now, read=api, rebuilt=rebuiltAt) {
     read('users/' + owner + '/packages/container/' + encodeURIComponent(name)),
     read(base + 'workflows/' + workflow + '/runs?branch=main&per_page=100'),
     // 恢复调度可能已生效，即使专用工作流最后没有成功。只认实际提交的重建时间。
-    rebuilt()
+    rebuilt(env.repo)
   ]);
   if (pkg.name !== name || pkg.visibility !== 'private') throw Error('无法核对缓存包');
   if (at !== null && typeof at !== 'string') throw Error('无法核对重建时间');
@@ -96,12 +101,16 @@ export async function evidence(env, now, read=api, rebuilt=rebuiltAt) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const env = process.env;
-  const now = Date.now(), event = env.GITHUB_EVENT_NAME, requested = env.REQUESTED_VERIFICATION || 'auto';
+  const [repo, requested] = process.argv.slice(2);
+  const env = {repo, GITHUB_RUN_ID:process.env.GITHUB_RUN_ID, GITHUB_REPOSITORY:process.env.GITHUB_REPOSITORY,
+    GITHUB_EVENT_NAME:process.env.GITHUB_EVENT_NAME, GITHUB_OUTPUT:process.env.GITHUB_OUTPUT};
+  const token = readFileSync(0,'utf8').trim();
+  if (!repo || !token) throw Error('缺少缓存仓库或作业令牌');
+  const now = Date.now(), event = env.GITHUB_EVENT_NAME;
   if (!['auto','full'].includes(requested)) throw Error('无效验收选项');
   let result = {history:null};
   if (requested !== 'full') {
-    try { result = await evidence(env, now); }
+    try { result = await evidence(env, now, path => api(path,token), target => rebuiltAt(target,token)); }
     catch { console.log('::warning::无法核对完整验收历史，本次要求完整验收。'); }
   }
   const reason = selectVerification({now,event,requested,...result});

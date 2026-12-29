@@ -12,7 +12,8 @@ function downloadPath({type,fields}) {
       ['local','local://','daemon','daemon://','auto',''].includes(destination)) return path;
 }
 
-export function copyEvents(port = process.env.NIXCACHE_PORT ?? '37515') {
+export function copyEvents(port) {
+  if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port)>65535) throw Error('缺少有效的代理端口');
   const proxy = 'http://127.0.0.1:' + port;
   const pending = new Map(), copies = Object.create(null);
   function line(raw, emit, observe) {
@@ -45,9 +46,8 @@ export function copyEvents(port = process.env.NIXCACHE_PORT ?? '37515') {
   return {line,copies};
 }
 
-export function reuseEvidence(dir, derivations) {
-  const events = copyEvents();
-  const session = process.env.NIXCACHE_BUILD_SESSION;
+export function reuseEvidence(dir, derivations, {session,port}) {
+  const events = copyEvents(port);
   const traversalAtMs = session ? undefined : Date.now();
   let before;
   try {

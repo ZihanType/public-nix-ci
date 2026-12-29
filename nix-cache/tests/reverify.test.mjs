@@ -20,9 +20,12 @@ function fixture(t) {
   t.after(() => rmSync(dir,{recursive:true,force:true}));
   const file = name => join(dir,name);
   const put = (name,content) => writeFileSync(file(name),content,{mode:0o700});
+  put('token','mock-token');
+  put('key','mock-key');
   put('clock.cjs', 'Date.now = () => Number(process.env.NOW);');
   put('gh', `#!/bin/bash
 set -eu
+[[ "$GH_TOKEN" == mock-token ]]
 case "$*" in
   'api repos/owner/ci/actions/runs/33') echo "$RUN";;
   'api repos/owner/ci/actions/runs/33/attempts/3/jobs?per_page=100'*) echo "$JOBS";;
@@ -34,13 +37,16 @@ case "$*" in
 esac`);
   put('nixcache', `#!/bin/bash
 set -eu
-if [[ "$*" == 'snapshot retries' ]]; then echo "$CANDIDATES"; exit; fi
-[[ "$*" == 'snapshot repair --claim-retry --input snapshot.enc --diagnostics verify-diagnostic.enc --source-run 33 --source-attempt 3' ]]
+[[ "$*" == *'--repo owner/cache --public-key fixture-public --run-repository owner/ci --run-id 44 --run-attempt 1'* ]]
+[[ "$*" == *"--github-token-file $RUNNER_TEMP/token"* && "$*" != *mock-token* && -z "\${GH_TOKEN-}" ]]
+if [[ "$*" == 'snapshot retries '* ]]; then echo "$CANDIDATES"; exit; fi
+[[ "$*" == 'snapshot repair --claim-retry --input snapshot.enc --diagnostics verify-diagnostic.enc --source-run 33 --source-attempt 3 '* ]]
+[[ "$*" == *"--artifact-key-file $RUNNER_TEMP/key" && "$*" != *mock-key* ]]
 [[ "$(cat snapshot.enc)" == encrypted && "$(cat verify-diagnostic.enc)" == evidence ]]
 echo "$CLAIM"`);
   const env = {
     PATH:dir + ':' + process.env.PATH, RUNNER_TEMP:dir,GITHUB_REPOSITORY:'owner/ci',GITHUB_REPOSITORY_ID:'8',
-    GITHUB_RUN_ATTEMPT:'1',GITHUB_OUTPUT:file('output'),GITHUB_STEP_SUMMARY:file('summary'),
+    GITHUB_RUN_ATTEMPT:'1',GITHUB_RUN_ID:'44',GITHUB_OUTPUT:file('output'),GITHUB_STEP_SUMMARY:file('summary'),
     NOW:String((candidate.frozenAt + 86399)*1000),
     RUN:JSON.stringify(run),JOBS:JSON.stringify([{jobs:[
       {...verify,id:51,name:'Build linux'}, {...verify,id:52,name:'核对平台回执并统一发布'},verify
@@ -50,14 +56,15 @@ echo "$CLAIM"`);
   return (changes = {}, dispatch = {}) => {
     for (const name of ['summary','requests','output']) put(name,'');
     const invoke = (mode, extra) => {
-      const result = spawnSync(process.execPath,['-r',file('clock.cjs'),'nix-cache/reverify.mjs',mode],
+      const args = mode === 'claim' ? ['owner/cache','fixture-public',dir] : [];
+      const result = spawnSync(process.execPath,['-r',file('clock.cjs'),'nix-cache/reverify.mjs',mode,...args],
         {encoding:'utf8',env:{...env,...extra}});
       assert.equal(result.status,mode === 'dispatch' && extra.LOST ? 1 : 0,result.stderr);
       assert.doesNotMatch(result.stdout + result.stderr,/encrypted|evidence|private-input/);
     };
     invoke('claim',changes);
     const plans = readFileSync(file('output'),'utf8').match(/^plans=(.+)$/m)?.[1];
-    if (plans && plans !== '[]') invoke('dispatch',{...changes,PLANS:plans,...dispatch});
+    if (plans && plans !== '[]') invoke('dispatch',{...changes,PLANS:plans,GH_TOKEN:'mock-token',...dispatch});
     return {requests:readFileSync(file('requests'),'utf8'),summary:readFileSync(file('summary'),'utf8')};
   };
 }

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { openDiagnostic } from './diagnostic.mjs';
 
 const script = name => fileURLToPath(new URL('../' + name, import.meta.url));
 
@@ -15,9 +16,9 @@ function fixture(t) {
   t.after(() => rmSync(cwd, {recursive:true, force:true}));
   const env = {
     PATH:process.env.PATH, RUNNER_TEMP:cwd, GITHUB_RUN_ID:'43', GITHUB_RUN_ATTEMPT:'1',
-    GITHUB_REPOSITORY:'test/ci', NIXCACHE_REPO:'test/cache', GITHUB_OUTPUT:join(cwd,'outputs'),
-    NIXCACHE_LOCK_KEY:randomBytes(32).toString('hex'),
-    NIXCACHE_ARTIFACT_KEY:randomBytes(32).toString('base64'),
+    GITHUB_REPOSITORY:'test/ci', GITHUB_OUTPUT:join(cwd,'outputs'),
+    LOCK_KEY:randomBytes(32).toString('hex'),
+    ARTIFACT_KEY:randomBytes(32).toString('base64'),
   };
   return {cwd, env, encoding:'utf8'};
 }
@@ -32,9 +33,9 @@ test('普通和预热输入只写进本地文件，锁文件和提交必须与�
   commit();
   const lock = join(cwd,'flake.lock');
   const input = join(cwd,'input-id');
-  const run = mode => spawnSync(process.execPath, [script('lock-file.mjs'), mode],opts);
   for (const prewarm of ['false','true']) {
-    env.NIXCACHE_PREWARM = prewarm;
+    const run = mode => spawnSync('bash',['-c','export -n LOCK_KEY; exec "$@" 8<<<"$LOCK_KEY"',
+      'fixture',process.execPath,script('lock-file.mjs'),mode,prewarm],opts);
     writeFileSync(lock,'private lock');
     const saved = run('save');
     assert.equal(saved.status,0,saved.stderr);
@@ -128,12 +129,13 @@ test('原生程序与工作流一起升级，可直接执行调度检查、重�
   const options = {encoding:'utf8', env:{PATH:process.env.PATH}};
   const version = spawnSync('nixcache',['--version'],options);
   if (version.error?.code === 'ENOENT' && !process.env.GITHUB_ACTIONS) return t.skip('本地未安装原生工具');
-  assert.equal(version.stdout?.trim(),'nixcache 14.0.3');
+  if (process.env.GITHUB_ACTIONS) assert.equal(version.stdout?.trim(),'nixcache 14.0.3');
+  else assert.match(version.stdout?.trim(),/^nixcache (?:[0-9]+\.[0-9]+\.[0-9]+|test-ghcr)$/);
   const commands = {
-    'check-scheduling':['--rebuilt-at'], 'rebuild-index':[], 'snapshot retries':[], 'snapshot repair-recovered':[],
+    'check-scheduling':['--rebuilt-at','--repo','--github-token-stdin'], 'rebuild-index':[], 'snapshot retries':[], 'snapshot repair-recovered':[],
     'snapshot repair':['--claim-retry','--input','--diagnostics','--source-run','--source-attempt'],
     'inventory':['--output','--request-budget'],
-    'artifact check-key':[], 'artifact seal':['inputs','metrics','diagnostic'], 'artifact open':['inputs'],
+    'artifact check-key':['--artifact-key-file'], 'artifact seal':['inputs','metrics','diagnostic'], 'artifact open':['inputs','--repo','--run-id','--run-attempt','--system'],
   };
   for (const [command,values] of Object.entries(commands)) {
     const help = spawnSync('nixcache',[...command.split(' '),'--help'],options);
@@ -147,14 +149,14 @@ test('失败诊断加密，实例名、Store 路径、提交与摘要均不进�
   const opts = fixture(t);
   const {cwd,env} = opts;
   const marker = '/nix/store/' + 'a'.repeat(32) + '-private-host ' + 'f'.repeat(40) + ' sha256:' + 'e'.repeat(64);
-  const result = spawnSync('bash',[script('private-run.sh'),'build','bash','-c',
-    'test -z "$NIXCACHE_ARTIFACT_KEY" && echo "$1" >&2 && exit 42','fixture',marker],opts);
+  const result = spawnSync('bash',[script('private-run.sh'),'build','test/cache','x86_64-linux','bash','-c',
+    'test -z "$ARTIFACT_KEY" && echo "$1" >&2 && exit 42','fixture',marker],opts);
   assert.equal(result.status,42);
   assert.doesNotMatch(result.stdout + result.stderr,/private-host|nix\/store|fffffff|sha256/);
   const encrypted = join(cwd,'build-diagnostic.enc');
   assert.ok(!readFileSync(encrypted).includes('private-host'));
   const output = join(cwd,'opened');
-  const open = () => spawnSync('nixcache',['artifact','open','diagnostic',encrypted,output],opts);
+  const open = () => openDiagnostic(opts,encrypted,output);
   env.GITHUB_RUN_ID='44';
   assert.notEqual(open().status,0);
   assert.ok(!existsSync(output));
@@ -169,8 +171,8 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
   const summary = join(cwd, 'summary');
   const resume = join(cwd, 'resume');
   const scriptFile = (name, body) => writeFileSync(join(cwd, name), '#!/bin/bash\nset -eu\n' + body, {mode:0o700});
-  Object.assign(env, {PATH: cwd + ':' + env.PATH, NIXCACHE_SYSTEM: 'x86_64-linux', NIXCACHE_OBSERVE: 'true', GITHUB_STEP_SUMMARY: summary});
-  scriptFile('nixcache', 'test "$2" = check-key');
+  Object.assign(env, {PATH: cwd + ':' + env.PATH, GITHUB_STEP_SUMMARY: summary});
+  scriptFile('nixcache', 'test "$2" = check-key && test "$3" = --artifact-key-file && test -z "${ARTIFACT_KEY-}" && test -n "$(cat "$4")"');
   scriptFile('nix-store', `
     test "$*" = "--query --requisites --include-outputs /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-private.drv"
     echo '/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-local'
@@ -183,7 +185,7 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
     fi
     test "$1" = build
     test "$2" = --log-format && test "$3" = internal-json
-    test -z "\${NIXCACHE_ARTIFACT_KEY:-}" && test -z "\${GITHUB_STEP_SUMMARY:-}"
+    test -z "\${ARTIFACT_KEY:-}" && test -z "\${GITHUB_STEP_SUMMARY:-}"
     echo '@nix {"action":"msg","msg":"these 2 derivations will be built:"}' >&2
     echo '@nix {"action":"msg","msg":"  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-2.12.drv"}' >&2
     echo '@nix {"action":"msg","msg":"  /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-private-account-1.2.drv"}' >&2
@@ -201,8 +203,8 @@ test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会�
     done
     exit 1
   `);
-  const child = spawn('bash', [script('private-run.sh'), 'build', process.execPath,
-    script('build-systems.mjs'), 'build', '--live'], { ...opts, stdio:['ignore','pipe','pipe','pipe'] });
+  const child = spawn('bash', [script('private-run.sh'), 'build', 'test/cache', 'x86_64-linux', process.execPath,
+    script('build-systems.mjs'), 'build', '--live', '--system', 'x86_64-linux', '--observe', 'true', '--proxy-port', '37515'], { ...opts, stdio:['ignore','pipe','pipe','pipe'] });
   let web = '', other = '';
   child.stdio[3].on('data', chunk => {
     web += chunk;

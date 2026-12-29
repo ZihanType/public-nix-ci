@@ -10,8 +10,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NIXCACHE_REQUIRE_PRIVATE: 'true'
-  NIXCACHE_REPO: zihantype/public-nix-ci-private
+  CACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+  CACHE_REPO: zihantype/public-nix-ci-private
 
 jobs:
   init-cache:
@@ -27,7 +27,9 @@ jobs:
       - name: 确认私有且拒绝匿名拉取后，仅为新包建立空索引和账本
         uses: ZihanType/nixcache-oci/actions/init@v14.0.3
         with:
-          repo: ${{ env.NIXCACHE_REPO }}
+          repo: ${{ env.CACHE_REPO }}
+          github-token: ${{ github.token }}
+          public-key: ${{ env.CACHE_PUBLIC_KEY }}
           metrics: 'true'
 
   report-uploads:
@@ -44,4 +46,6 @@ jobs:
         continue-on-error: true
         with:
           kind: metrics
+          repo: ${{ env.CACHE_REPO }}
+          github-token: ${{ github.token }}
           prepare-job: 初始化私有缓存

@@ -13,9 +13,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NIXCACHE_REQUIRE_PRIVATE: 'true'
-  NIXCACHE_REPO: zihantype/public-nix-ci-private
-  NIXCACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
+  CACHE_REPO: zihantype/public-nix-ci-private
+  CACHE_PUBLIC_KEY: zihan-oci-1:q0idJq5uSZbPOW38vkVHum29J0qruG+iDeUfn+NlARY=
 
 jobs:
   report-cache:
@@ -33,8 +32,9 @@ jobs:
       - name: 在 Summary 展示 GHCR 可核算占用
         uses: ZihanType/nixcache-oci/actions/report@v14.0.3
         with:
-          repo: ${{ env.NIXCACHE_REPO }}
+          repo: ${{ env.CACHE_REPO }}
+          github-token: ${{ github.token }}
           kind: inventory
-          public-key: ${{ env.NIXCACHE_PUBLIC_KEY }}
+          public-key: ${{ env.CACHE_PUBLIC_KEY }}
           artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           request-budget: '60000'

@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { openDiagnostic } from './diagnostic.mjs';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
@@ -18,15 +19,15 @@ function fixture(t) {
   t.after(() => rmSync(cwd, {recursive:true,force:true}));
   const env = {
     PATH:cwd + ':' + process.env.PATH, RUNNER_TEMP:cwd, GITHUB_REPOSITORY:'test/ci',
-    GITHUB_RUN_ID:'43', GITHUB_RUN_ATTEMPT:'2', NIXCACHE_SYSTEM:'x86_64-linux',
-    NIXCACHE_OBSERVE:'true', NIXCACHE_REPO:'test/cache', GITHUB_STEP_SUMMARY:join(cwd,'summary'),
-    NIXCACHE_ARTIFACT_KEY:randomBytes(32).toString('base64'),
+    GITHUB_RUN_ID:'43', GITHUB_RUN_ATTEMPT:'2',
+    GITHUB_STEP_SUMMARY:join(cwd,'summary'),
+    ARTIFACT_KEY:randomBytes(32).toString('base64'),
   };
   const options = {cwd,env,encoding:'utf8'};
   const executable = (name,body) => writeFileSync(join(cwd,name),'#!/bin/bash\nset -eu\n'+body,{mode:0o700});
   executable('nix-store','exit 0');
   executable('nix',`
-    test -z "\${NIXCACHE_ARTIFACT_KEY:-}" && test -z "\${GITHUB_STEP_SUMMARY:-}" || exit 99
+    test -z "\${ARTIFACT_KEY:-}" && test -z "\${GITHUB_STEP_SUMMARY:-}" || exit 99
     if [[ "$1" == eval ]]; then
       echo '{"nixos":{"private-host":"${drv}"}}'
       exit 0
@@ -40,8 +41,8 @@ function fixture(t) {
   function build(raw,status=0) {
     env.BUILD_STATUS=String(status);
     writeFileSync(join(cwd,'input'),raw);
-    const result = spawnSync('bash',[script('private-run.sh'),'build',process.execPath,
-      script('build-systems.mjs'),'build','--live'],{...options,timeout:15000,stdio:['ignore','pipe','pipe','pipe']});
+    const result = spawnSync('bash',[script('private-run.sh'),'build','test/cache','x86_64-linux',process.execPath,
+      script('build-systems.mjs'),'build','--live','--system','x86_64-linux','--observe','true','--proxy-port','37515'],{...options,timeout:15000,stdio:['ignore','pipe','pipe','pipe']});
     assert.equal(result.status,status,result.stderr);
     const web=result.output.slice(1).join('');
     assert.doesNotMatch(web,/private|nix\/store|build-output/);
@@ -53,7 +54,7 @@ function fixture(t) {
     const encrypted = join(output,file+'.gz.enc');
     assert.ok(!readFileSync(encrypted).includes('private'));
     const dest = join(cwd,file+'.gz');
-    const result = spawnSync('nixcache',['artifact','open','diagnostic',encrypted,dest],options);
+    const result = openDiagnostic(options,encrypted,dest);
     assert.equal(result.status,0,result.stderr);
     return gunzipSync(readFileSync(dest));
   }
@@ -74,8 +75,7 @@ test('同名派生和下载并行时，两个独立密文保留原始事件和�
   assert.match(build(raw),/需构建 2 项/);
   assert.ok(!existsSync(join(cwd,'build-diagnostic.enc')));
   assert.deepEqual(readdirSync(output).sort(),['events.log.gz.enc','timing.json.gz.enc']);
-  const wrong = spawnSync('nixcache',['artifact','open','diagnostic',join(output,'timing.json.gz.enc'),'wrong-platform'],
-    {cwd,env:{...env,NIXCACHE_SYSTEM:'aarch64-darwin'}});
+  const wrong = openDiagnostic({cwd,env},join(output,'timing.json.gz.enc'),'wrong-platform','aarch64-darwin');
   assert.notEqual(wrong.status,0);
   assert.ok(!existsSync(join(cwd,'wrong-platform')));
   assert.equal(open('events.log').toString(),raw);
@@ -158,7 +158,7 @@ test('失败构建只保存原失败诊断，保留编译输出和退出码',t=>
   assert.match(build(raw,42),/::error::build 阶段失败/);
   assert.ok(!existsSync(output));
   assert.ok(existsSync(join(cwd,'failed-build.json')));
-  const result=spawnSync('nixcache',['artifact','open','diagnostic','build-diagnostic.enc','opened'],{cwd,env});
+  const result=openDiagnostic({cwd,env},'build-diagnostic.enc','opened');
   assert.equal(result.status,0);
   assert.ok(readFileSync(join(cwd,'opened'),'utf8').includes(raw));
 });
@@ -178,7 +178,8 @@ test('原始事件无法落盘时仍排空输出，公开计划和计时正常�
   executable('nix',`
     if [[ "$1" == eval ]]; then
       # 以同名目录触发真实的文件创建错误，不依赖宿主用户的写权限。
-      mkdir "$NIXCACHE_BUILD_LOG_DIR/events.pending"
+      dirs=("$RUNNER_TEMP"/build-log.*)
+      mkdir "\${dirs[0]}/events.pending"
       echo '{"nixos":{"private-host":"${drv}"}}'
       exit 0
     fi
