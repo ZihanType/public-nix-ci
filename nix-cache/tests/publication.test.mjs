@@ -165,3 +165,12 @@ test('回执筛选只报告上传与构建状态，不会在生产提交前宣�
   assert.match(result.summary,/aarch64-darwin .*失败.*待部分发布/);
   assert.doesNotMatch(result.summary,/已发布/);
 });
+
+test('平台日志上传故障已告警时仍发布成功回执，其他失败继续拒绝',()=>{
+  const built=job(linux,complete);
+  built.steps.push(step('保存成功的平台构建日志','failure'),step('提示平台构建日志上传失败'));
+  assert.equal(publication([linux],[built],1).complete,true);
+  assert.throws(()=>publication([linux],[{...built,conclusion:'failure'}],1));
+  built.steps.push(step('停止 Runner 内的 GHCR 读取代理','failure'));
+  assert.throws(()=>publication([linux],[built],1));
+});

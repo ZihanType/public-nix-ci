@@ -3,21 +3,37 @@ import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+// Nix actCopyPath 的前三个字段为路径、源 Store、目标 Store。
+function downloadPath({type,fields}) {
+  if (type !== 100 || !Array.isArray(fields)) return;
+  const [path,source,destination] = fields;
+  if (typeof path === 'string' && path.startsWith('/nix/store/') &&
+      typeof source === 'string' && /^https?:\/\//.test(source) &&
+      ['local','local://','daemon','daemon://','auto',''].includes(destination)) return path;
+}
+
 export function copyEvents(port = process.env.NIXCACHE_PORT ?? '37515') {
   const proxy = 'http://127.0.0.1:' + port;
   const pending = new Map(), copies = Object.create(null);
-  function line(raw, emit) {
+  function line(raw, emit, observe) {
     if (!raw.startsWith('@nix ')) return;
     let event;
-    try { event = JSON.parse(raw.slice(5)); } catch { return; }
+    try {
+      const json = raw.slice(5);
+      event = JSON.parse(json);
+      // Nix 的 64 位活动编号可能超出 JS 安全整数范围，避免相邻活动合并。
+      if (typeof event?.id === 'number' && !Number.isSafeInteger(event.id)) {
+        event = JSON.parse(json,(key,value,context)=>key==='id'?context.source:value);
+      }
+    } catch { observe?.(null); return; }
+    if (!event || typeof event.action !== 'string') { observe?.(null); return; }
     if (event.action === 'msg' && typeof event.msg === 'string') {
       for (const message of event.msg.split('\n')) emit(message);
     }
-    // Nix actCopyPath 的前三个字段为路径、源 Store、目标 Store。
-    if (event.action === 'start' && event.type === 100 && Array.isArray(event.fields)) {
-      const [path,source,destination] = event.fields;
-      if (typeof path !== 'string' || !path.startsWith('/nix/store/') ||
-          !/^https?:\/\//.test(source) || !['local','local://','daemon','daemon://','auto',''].includes(destination)) return;
+    const path = event.action === 'start' && downloadPath(event);
+    observe?.(event,path);
+    if (path) {
+      const source = event.fields[1];
       pending.set(event.id,{path,kind:source.replace(/\/$/, '') === proxy?'proxy':'external'});
     }
     if (event.action === 'stop' && pending.has(event.id)) {

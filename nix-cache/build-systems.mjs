@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { inputIdentity } from './lock-file.mjs';
 import { reuseEvidence } from './reuse-evidence.mjs';
 import { buildPlan } from './build-plan.mjs';
+import { buildLog } from './build-log.mjs';
 
 const runners = new Map([
   ['aarch64-darwin', 'macos-26'],
@@ -144,16 +145,20 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     child.once('exit', () => { finishedAtMs = Date.now(); });
     const output = [];
     child.stdout.on('data', chunk => output.push(chunk));
-    // 原始 stderr 仍由 private-run.sh 保护。按行读取计划，让等待构建时就能看到规模。
+    // 包装脚本提供独立的私有目录。按行处理和保存原始字节共用同一次构建。
+    const dir = process.env.NIXCACHE_BUILD_LOG_DIR;
+    const recording = dir && evidence ? buildLog(dir, child.stderr) : null;
     const log = createInterface({ input: child.stderr, crlfDelay: Infinity });
     log.on('line', line => {
-      process.stderr.write(line + '\n');
-      if (evidence) evidence.line(line, message=>plan?.line(message));
+      if (!recording) process.stderr.write(line + '\n');
+      if (evidence) evidence.line(line, message=>plan?.line(message),recording?.observe);
       else plan?.line(line);
     });
     const [status, signal] = await once(child, 'close');
     evidence?.finish(finishedAtMs,status);
     plan?.finish(status === 0);
+    const timed = await recording?.finish(finishedAtMs,status === 0);
+    if (live && timed === false) writeSync(3, '::warning::平台构建计时记录不完整。\n');
     if (signal || status === null) throw new Error('构建进程已中断');
     if (status !== 0) {
       const failedBuild = derivations;

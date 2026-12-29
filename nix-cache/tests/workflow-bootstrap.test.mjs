@@ -278,3 +278,25 @@ test('终态计时只监听原构建结束事件，包含报告失败，不等�
   assert.match(workflow,/node nix-cache\/timing\.mjs completed/);
   assert.doesNotMatch(workflow,/conclusion ==|concurrency:|packages:|write|secrets\.|download-artifact|ref:|head_sha/);
 });
+
+test('实际构建成功就单独交付本轮两份密文，后续捕获失败也执行，上传故障仅告警', () => {
+  const build = read('build-nix-cache.yml').split('\n  build-cache:')[1].split('\n  publish-index:')[0];
+  const steps = build.split(/^      - /m);
+  const uploads = steps.filter(step => step.includes('name: nixcache-build-log-'));
+  assert.equal(uploads.length,1);
+  const [logs] = uploads;
+  assert.ok(steps.indexOf(logs)>steps.findIndex(step=>step.includes('operation: stop')));
+  assert.match(logs,/if: always\(\) && steps\.build\.outcome == 'success'/);
+  assert.match(logs,/continue-on-error: true/);
+  assert.match(logs,/uses: actions\/upload-artifact@v7/);
+  assert.ok(logs.includes('name: nixcache-build-log-${{ matrix.target.system }}-attempt-${{ github.run_attempt }}'));
+  assert.deepEqual(logs.match(/^            .+$/gm).map(s=>s.trim()).sort(),[
+    '${{ runner.temp }}/nixcache-build-log/events.log.gz.enc',
+    '${{ runner.temp }}/nixcache-build-log/timing.json.gz.enc',
+  ]);
+  assert.match(logs,/retention-days: 7\b/);
+  assert.match(logs,/if-no-files-found: warn/);
+  assert.doesNotMatch(logs,/secrets\.|overwrite:/);
+  assert.match(build,/steps\.build-log\.outcome == 'failure'[\s\S]*::warning::/);
+  assert.match(build,/保存加密构建诊断\n +if: failure\(\)/);
+});

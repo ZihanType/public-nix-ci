@@ -46,6 +46,27 @@
 
 计划来自同一次 `nix build` 的日志。登记完成后按原有派生和输出选择器构建，跳过账户名求值。仅公开汇总数据，完整 Store 路径、账户、实例、修订及包名不展示。
 
+## 排查成功构建的耗时
+
+每个系统平台的 `nix build` 成功后，[平台构建日志](docs/adr/0025-keep-successful-build-logs-private.md)按实际执行的尝试单独加密，保留 **7 天**。即使后续捕获、统一发布、验收或另一平台失败，仍会尝试上传。只重跑 macOS 时，Linux 日志仍在原尝试的附件中。构建本身失败时查看原有的 `diagnostic-<系统平台>-attempt-<尝试编号>`。
+
+在本机用 fish 下载并查看构建活动耗时最长的十项。将运行编号、平台和尝试编号换成实际值。解密方式见[私有输入和附件](#私有输入和附件)，请勿将明文贴入公开日志。
+
+```fish
+set run 123456789
+set system x86_64-linux
+set attempt 1
+set logs (mktemp -d)
+gh run download $run -R ZihanType/public-nix-ci -D "$logs" \
+    -n "nixcache-build-log-$system-attempt-$attempt"
+nixcache artifact decrypt "$logs/timing.json.gz.enc" --output "$logs/timing.json.gz"
+gzip -dc "$logs/timing.json.gz" | jq '{complete, longest: ([.activities[] | select(.kind == "build" and .durationMs != null)] | sort_by(-.durationMs) | .[:10])}'
+```
+
+- `timing.json.gz.enc` 中的 `activities` 按观察顺序记录构建（`build`）和从缓存复制到本机的活动（`download`）。按活动 ID 区分同名派生，超出安全整数范围的 ID 用字符串保存。`startedAtMs`、`finishedAtMs` 和阶段 `phases[].atMs` 是 Unix 毫秒时间，`durationMs` 用单调时钟计算，可能包含构建后钩子。并行区间会重叠。
+- `complete` 表示计时记录是否完整。全部命中时可以没有构建活动。缺少起止事件时耗时为 `null`，只有结束事件时类型为 `unknown`。活动结束本身不能证明该项成功。
+- `events.log.gz.enc` 保留 Nix 原始事件、编译输出和警告。需要查明细时用相同方式解密为 `events.log.gz`，再用 `gzip -dc` 读取。两份文件独立处理，单份压缩后超过 128 MiB 时跳过该文件并告警。日志缺失或不完整时，构建和发布仍按原规则判定。
+
 ## 私有输入和附件
 
 每次派发都使用随机生成的关联码。公开标题为 `build-nix-cache request=<关联码>`，手动和定时运行使用公开运行编号。私有提交只用于内部检出和校验。构建与发布任务从同一份认证密文恢复输入标识，不在任务输出、命令日志或公开摘要中显示私有提交、锁文件摘要、实例名、Store 路径和对象摘要。

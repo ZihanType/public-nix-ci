@@ -39,11 +39,14 @@ function receipt(system, jobs, attempt, annotations) {
     return missing(built,'失败');
   }
   assert.ok(marker && !others.length && captures.length === 1 && passed(capture));
-  // 拒绝捕获、代理、上传、清理等其他失败。仅允许构建本身及其结尾的失败标记。
+  // 捕获、代理、回执上传和清理失败均不能忽略。
   const failed = job.steps.filter(s => s.conclusion === 'failure');
   assert.ok(job.steps.every(s => ['success','skipped','failure'].includes(s.conclusion)));
   if (marker === complete) {
-    assert.ok(job.conclusion === 'success' && passed(build) && !failed.length);
+    // 日志不是发布凭据。即使步骤记录保留上传失败，也只接受已告警且作业成功的情况。
+    const logOnly = failed.length === 1 && failed[0].name === '保存成功的平台构建日志' &&
+      passed('提示平台构建日志上传失败');
+    assert.ok(job.conclusion === 'success' && passed(build) && (!failed.length || logOnly));
   } else {
     // 继续执行的原构建步骤可能被记为成功，因此同时核对只在失败时运行的诊断步骤。
     assert.ok(job.steps.some(s => s.name === build && s.conclusion !== 'skipped') &&

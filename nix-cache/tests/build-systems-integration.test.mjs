@@ -22,14 +22,14 @@ test('从真实 flake 发现平台，一次构建跨管理器同名的两个配�
     delete env.NIXCACHE_LOCK_KEY;
     const run = (command, args) => execFileSync(command, args, { cwd, env, encoding: 'utf8' });
     const script = (name, ...args) => run(process.execPath, [fileURLToPath(new URL('../' + name + '.mjs', import.meta.url)), ...args]);
-    // 只为此次集成测试打开构建日志，分别统计 nix build 调用和共享 derivation 实际执行次数。
+    // 只标记 nix build 调用，实际编译输出沿用正式构建的 internal-json。
     env.REAL_NIX = run('sh', ['-c', 'command -v nix']).trim();
     writeFileSync(join(directory, 'nix'), `#!/bin/sh
 # 登记后只保留派生构建能力，不能重新向 flake 索取已经登记的目标。
 if [ "$1" = eval ] && [ -n "$NIXCACHE_BUILD_SESSION" ]; then exit 90; fi
 if [ "$1" = build ]; then
   echo nixcache-build-invoked >&2
-  exec "$REAL_NIX" "$@" --print-build-logs
+  exec "$REAL_NIX" "$@"
 fi
 if [ "$1" = path-info ] && [ "$2" = --all ]; then
   # 禁止观测访问整机 Store。回退到全量扫描时应丢失基线，后续断言会失败。
@@ -131,23 +131,35 @@ printf '%s\\n' "$OUT_PATHS" >> "${session}/notified"
     // 会话已经准备就绪。工作流只收集复制活动，不自行解析或重算代理的基线。
     const unavailable = join(directory,'nix-store');
     writeFileSync(unavailable,'#!/bin/sh\nexit 90\n',{mode:0o755});
+    const logs = join(directory,'private-build-log');
+    mkdirSync(logs,{mode:0o700});
     const build = spawnSync(process.execPath, [
       fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build', '--live',
-    ], { cwd, env, encoding: 'utf8', stdio: ['ignore','pipe','pipe','pipe'] });
+    ], { cwd, env:{...env,NIXCACHE_BUILD_LOG_DIR:logs}, encoding: 'utf8', stdio: ['ignore','pipe','pipe','pipe'] });
     rmSync(unavailable);
     assert.equal(build.status, 0, build.stderr);
     assert.doesNotMatch(build.output[3], /private-user|same\.host|nix\/store/);
     const observed = JSON.parse(readFileSync(join(directory,'reuse-evidence.json')));
     assert.equal(observed.before, undefined);
     assert.deepEqual(observed.copies, {});
-    assert.equal(build.stderr.split('nixcache-build-invoked').length - 1, 1, build.stderr);
+    const events = readFileSync(join(logs,'events.log'),'utf8');
+    assert.equal(events.split('nixcache-build-invoked').length - 1, 1);
     const marker = 'nixcache-built-' + directory.split('/').pop();
-    assert.equal(build.stderr.split(marker).length - 1, 1, build.stderr);
+    assert.equal(events.split(marker).length - 1, 1);
+    assert.ok(!build.output.slice(1).join('').includes(marker));
+    const timing = JSON.parse(readFileSync(join(logs,'timing.json')));
+    const builds = timing.activities.filter(a=>a.kind==='build');
+    assert.equal(timing.complete,true);
+    assert.equal(builds.length,3);
+    assert.equal(builds.filter(a=>a.path.endsWith('-shared-nixcache-dep.drv')).length,1);
+    assert.ok(builds.every(a=>Number.isSafeInteger(a.durationMs) && a.durationMs>=0));
     console.log('登记耗时',registration.finishedAtMs-registration.startedAtMs,'ms，求值耗时',registration.evaluatedAtMs-registration.startedAtMs,'ms');
-    const roots = JSON.parse(readFileSync(env.NIXCACHE_BUILD_FILE)).map(item => item.outputs.out);
+    const built = JSON.parse(readFileSync(env.NIXCACHE_BUILD_FILE));
+    const roots = built.map(item => item.outputs.out);
     assert.equal(roots.length, 2);
     assert.equal(new Set(roots).size, 2);
-    assert.deepEqual(registered.targets, JSON.parse(readFileSync(env.NIXCACHE_BUILD_FILE)));
+    // 较新的 Nix 仅在实际构建的结果中附带根派生时间。预演仍须选中相同的派生和输出。
+    assert.deepEqual(registered.targets, built.map(({startTime,stopTime,...target}) => target));
     const [one, two] = roots.map(path => readFileSync(path, 'utf8'));
     const dev = registered.targets.find(t=>t.outputs.dev).outputs.dev;
     assert.equal(readFileSync(dev,'utf8').trim(),'headers');

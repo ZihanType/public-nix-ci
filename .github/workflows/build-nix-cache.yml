@@ -277,6 +277,23 @@ jobs:
         uses: ZihanType/nixcache-oci/actions/proxy@v14.0.3
         with:
           operation: stop
+      # ADR-0025：按本平台的原始构建结果交付。捕获或其他平台失败不影响排查。
+      - name: 保存成功的平台构建日志
+        id: build-log
+        if: always() && steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-build-log-${{ matrix.target.system }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/nixcache-build-log/timing.json.gz.enc
+            ${{ runner.temp }}/nixcache-build-log/events.log.gz.enc
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: warn
+      - name: 提示平台构建日志上传失败
+        if: always() && steps.build-log.outcome == 'failure'
+        run: echo '::warning::平台构建日志上传失败。'
       - name: 加密本次上传计量
         if: always() && steps.ghcr-proxy.outcome == 'success'
         continue-on-error: true
