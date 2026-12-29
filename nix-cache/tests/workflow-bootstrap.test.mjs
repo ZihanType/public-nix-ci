@@ -43,7 +43,8 @@ test('初始化、构建、GC、统计共用固定排队锁，同次构建按发
   assert.match(build, /kind: metrics/);
   const validate = build.split('  build-cache:')[0];
   assert.match(validate, /uses: cachix\/install-nix-action@[\s\S]+node --test nix-cache\/tests/);
-  assert.match(gc, /retention-days: '3'/);
+  assert.match(gc, /^          retention-days: '3'$/m);
+  assert.match(gc, /^          snapshot-retention-days: '3'$/m);
   assert.match(gc, /cron: '17 19 \* \* \*'/);
   assert.match(gc, /max-deletions: '1000'/);
   const [collect, summary] = gc.split('\n  report-uploads:');

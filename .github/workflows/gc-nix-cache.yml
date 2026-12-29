@@ -29,7 +29,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - name: 保留三天内发布或续期的产物及其私有依赖，回收其余归档
+      - name: 按各自保留期回收过期产物和历史元数据快照
         id: gc
         uses: ZihanType/nixcache-oci/actions/gc@v14.0.3
         with:
@@ -38,6 +38,7 @@ jobs:
           artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           metrics: 'true'
           retention-days: '3'
+          snapshot-retention-days: '3'
           # 用户指定每日单次上限 1000，失败和余量由后续运行继续处理。
           max-deletions: '1000'
       - name: 保存加密 GC 明细
