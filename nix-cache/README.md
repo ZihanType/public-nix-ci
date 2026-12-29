@@ -1,6 +1,6 @@
 # 私有 Nix 二进制缓存
 
-为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。所有平台共用一个 GHCR 生产索引。本仓库的工作流和原生工具统一固定到 [nixcache-oci v15.0.0](https://github.com/ZihanType/nixcache-oci/releases/tag/v15.0.0)。[升级切换](#升级切换)保留路径受控清单和归档。
+为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。所有平台共用一个 GHCR 生产索引。本仓库的工作流和原生工具统一固定到 [nixcache-oci v16.0.0](https://github.com/ZihanType/nixcache-oci/releases/tag/v16.0.0)。[升级切换](#升级切换)保留路径受控清单和归档。
 
 ## 长期需求与验收条件
 
@@ -73,7 +73,7 @@ gzip -dc "$logs/timing.json.gz" | jq '{complete, longest: ([.activities[] | sele
 
 私有仓库的普通推送触发 `repository_dispatch`，除派发类型外仅携带完整提交和随机关联码。手动与定时构建默认使用私有仓库 `main`。本项目不限制来源分支。其他使用者可将 `NIXCACHE_SOURCE_REFS` 设为 `["refs/heads/main"]`，首次检出时要求派发提交是远端允许分支的当前提交，手动与定时构建则要求列表允许主分支。核对失败即停止。各平台和失败重跑仍使用已冻结的输入，避免分支移动导致混用。公共工作流本身始终要求受信仓库和主分支。
 
-首次部署前按[附件管理说明](https://github.com/ZihanType/nixcache-oci/blob/v15.0.0/docs/operations.md#加密附件)准备密钥。构建输入、平台回执、发布计划、未提交凭据和发布记录都加密保留 2 天，GC 明细和敏感故障诊断加密保留 7 天，上传量汇总、加密盘点与加密观测记录保留 30 天。下载并解压后，用 `nixcache artifact decrypt --artifact-key-stored file.enc --output result.json` 恢复。在 SSH 里为解密命令追加 `--non-interactive`，凭据不可静默取得时停止。其他机器可从私有仓库的 `artifact-key.age` 交互导入，备份密码不随仓库同步。计量只含请求计数和字节。历史运行按原保存期限到期。
+首次部署前按[附件管理说明](https://github.com/ZihanType/nixcache-oci/blob/v16.0.0/docs/operations.md#加密附件)准备密钥。构建输入、平台回执、发布计划、未提交凭据和发布记录都加密保留 2 天，GC 明细和敏感故障诊断加密保留 7 天，上传量汇总、加密盘点与加密观测记录保留 30 天。下载并解压后，用 `nixcache artifact decrypt --artifact-key-stored file.enc --output result.json` 恢复。在 SSH 里为解密命令追加 `--non-interactive`，凭据不可静默取得时停止。其他机器可从私有仓库的 `artifact-key.age` 交互导入，备份密码不随仓库同步。计量只含请求计数和字节。历史运行按原保存期限到期。
 
 ## 日常流程
 
@@ -160,7 +160,7 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 
 增量验收跳过磁盘清理。完整验收只在预计空间不足时清理一次性托管 Runner 的预装工具。验证文件缓存使用 zstd，各平台顺序验收并及时释放数据。个人设备的首次切换验证另行从空缓存下载双平台探针。
 
-个人设备的独立只读凭据、回环认证和分段下载见[本地代理说明](https://github.com/ZihanType/nixcache-oci/blob/v15.0.0/docs/operations.md#个人设备)。构建任务使用工作流凭据，默认关闭分段。客户端的分段、重试和本地进度不会传入 CI 报告。
+个人设备的独立只读凭据、回环认证和分段下载见[本地代理说明](https://github.com/ZihanType/nixcache-oci/blob/v16.0.0/docs/operations.md#个人设备)。构建任务使用工作流凭据，默认关闭分段。客户端的分段、重试和本地进度不会传入 CI 报告。
 
 ## CI 缓存优先级与测速
 
@@ -179,7 +179,7 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 
 [构建工作流](../.github/workflows/build-nix-cache.yml)向 `capture` 传入仓库、平台、附件密钥、输入标识文件和 `build-json`。后者记录本次 `nix build --json` 的全部选定输出，构建失败时改用带 `failedBuild` 的报告。工具按路径去重，核对运行时闭包及已实现的构建依赖。
 
-上传代理只向 `https://cache.nixos.org/<路径哈希>.narinfo` 匿名查询[官方签名](https://github.com/ZihanType/nixcache-oci/blob/v15.0.0/docs/operations.md#官方缓存查询)。每次请求最多 5 秒，没有关闭该查询的开关。
+上传代理只向 `https://cache.nixos.org/<路径哈希>.narinfo` 匿名查询[官方签名](https://github.com/ZihanType/nixcache-oci/blob/v16.0.0/docs/operations.md#官方缓存查询)。每次请求最多 5 秒，没有关闭该查询的开关。
 
 - 构建前已获授权的图内路径未命中私有缓存且仅有第三方签名时，可以查询官方缓存。超时、查询失败或签名无效时，代理可按已核实的归属私有上传。
 - 构建前，代理将已选派生声明的其余输出记为候选，仅限登记时已知完整路径的输出，不主动构建。收尾时须核实同一派生中已实现的选定输出直接或间接引用了该候选，且候选已在本机实现、完整路径与登记值精确匹配。
@@ -187,7 +187,7 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 - 仍缺证时，即使依赖没有签名，也先按哈希补查。若本机有同名官方签名却无法通过验签，同派生候选直接拒发回执，不再查询，图外依赖仍可补查。若补查超时、响应无效或返回的官方签名未通过验签，两类路径均拒发平台回执。
 - 只有官方明确返回 HTTP 404，代理才可为核实过的同派生候选签名并补传到私有缓存。其他图外依赖一律禁止私有签名或上传，收到 404 时拒发整个平台的回执。
 
-已验签的同哈希路径全名、NAR 散列、未压缩大小或引用集合与本机冲突时，同样拒发平台回执。独立产物继续补漏，整轮仍失败。逐项失败路径和原因只在[加密诊断](https://github.com/ZihanType/nixcache-oci/blob/v15.0.0/docs/operations.md#加密附件)中交付。
+已验签的同哈希路径全名、NAR 散列、未压缩大小或引用集合与本机冲突时，同样拒发平台回执。独立产物继续补漏，整轮仍失败。逐项失败路径和原因只在[加密诊断](https://github.com/ZihanType/nixcache-oci/blob/v16.0.0/docs/operations.md#加密附件)中交付。
 
 除输入变化和构建计划外，捕获阶段仅显示筛选后的计数、请求与耗时。免上传的路径仍在捕获集合内，官方签名保存在回执中供发布时离线复核。已有私有副本继续复用和续期。
 
@@ -258,9 +258,13 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 
 ### 升级切换
 
-日常升级、重试、恢复、GC 和性能测试均禁止删除整个生产缓存包。元数据格式变化时按[索引重建](#纯-ghcr-索引重建)保留归档。升级前核对稳定发行标签、三平台原生程序校验值、Apple Silicon 验证和私有配置的锁定提交，确保 Action 与工具版本一致。
+日常升级、重试、恢复、GC 和性能测试均禁止删除整个生产缓存包。升级前核对稳定标签、三平台发行件摘要和私有配置的锁定提交，确保 Action 与工具版本一致。Apple Silicon 的签名与实际运行随 Darwin 缓存构建验证。
 
-调度只使用仓库变量 [`NIXCACHE_GHCR_ROLLOUT`](#配置与运维)。若升级需要停写，将其设为 `disabled`，暂停私有派发，等待写入、恢复、重试和排队任务全部结束。切换后设为 `acceptance`。升级到 v15 时先在 `main` 手动运行 [rebuild-nix-cache](../.github/workflows/rebuild-nix-cache.yml)，按路径清单重建索引和账本。索引根包含未声明字段或条目来源不完整时，新版会拒绝读取。重建条目将缺失的来源显式记为空，不能用执行重建的作业补齐。确认探针通过、调度标记已恢复后，在 `main` 手动运行 [build-nix-cache](../.github/workflows/build-nix-cache.yml)，选择 `prewarm=false` 和 `verification=full`。验收通过后设为 `enabled`，恢复私有派发、定时预热和每日维护。
+1. 切换前将仓库变量 [`NIXCACHE_GHCR_ROLLOUT`](#配置与运维) 设为 `disabled`，等待写入、恢复、重试和排队任务全部结束。旧工作流的半成品只由原版本处理。
+2. 更新公共工作流后设为 `acceptance`，再推送同版私有配置。由私有派发触发一次全平台完整验收，无需重复手动派发。需要单独发起时，在 `main` 手动运行 [build-nix-cache](../.github/workflows/build-nix-cache.yml)，选择 `prewarm=false` 和 `verification=full`。
+3. 检出私有输入前，`nixcache metadata` 以只读权限核对生产索引和上传时间账本。通过后直接复用现有缓存。失败时先区分网络、权限、签名和格式问题，禁止仅因读取失败自动重建。
+4. 确认元数据格式不兼容时，按[索引重建](#纯-ghcr-索引重建)保留路径清单和归档，在 `main` 手动运行 [rebuild-nix-cache](../.github/workflows/rebuild-nix-cache.yml)。重建条目的来源允许为空，保护期从重建时刻起算。探针和调度标记核实通过后重新发起完整验收。
+5. 确认两平台构建、统一发布和完整验收全部通过后，设为 `enabled`，恢复定时预热和每日维护。Runner 未分配时仍缺少该平台的验证。
 
 [首次切换到 v14](docs/adr/0024-publish-once-with-path-manifests.md#首次切换到-v14)已完成，原名重建仅限该次切换。首次验收要求 Linux 和 macOS 的全部正式配置在同一尝试中成功构建、统一发布并通过[全平台完整验收](https://github.com/ZihanType/public-nix-ci/actions/runs/52334209448/attempts/1)。个人设备须经新版只读代理的仅私有入口，从空缓存实际下载并验签该次尝试的两个新探针，核对运行、尝试、索引摘要和探针内容后才能切换并复查常驻代理。凭据需要交互时暂停本机步骤，保留云端验收记录。
 

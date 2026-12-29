@@ -13,7 +13,7 @@ test('同一互斥组内只用单台 Linux 手动重建，无旧索引、私有�
   assert.match(recovery, /^concurrency:\n  group: nixcache-operations\n  queue: max\n  cancel-in-progress: false$/m);
   assert.deepEqual(recovery.match(/runs-on:.+/g), ['runs-on: ubuntu-latest']);
   assert.match(recovery, /permissions:\n      contents: read\n      packages: write/);
-  assert.match(recovery, /uses: ZihanType\/nixcache-oci\/actions\/install@v15\.0\.0\s+[\s\S]*CACHE_TOKEN: \$\{\{ github.token \}\}[\s\S]*nixcache rebuild-index --repo "\$CACHE_REPO" --public-key "\$CACHE_PUBLIC_KEY"[\s\S]*--github-token-stdin/);
+  assert.match(recovery, /uses: ZihanType\/nixcache-oci\/actions\/install@v16\.0\.0\s+[\s\S]*CACHE_TOKEN: \$\{\{ github.token \}\}[\s\S]*nixcache rebuild-index --repo "\$CACHE_REPO" --public-key "\$CACHE_PUBLIC_KEY"[\s\S]*--github-token-stdin/);
   assert.doesNotMatch(recovery, /matrix:|secrets\.|checkout@|install-nix|build-cache|artifact@|id-token:|actions:|NIX_SIGNING|D1|worker|metadata-url|continue-on-error/);
   for (const key of ['CACHE_REPO','CACHE_PUBLIC_KEY']) {
     const expected = read('build').split('\n').find(line => line.startsWith('  ' + key + ': '));
@@ -25,4 +25,13 @@ test('构建在检出私有输入和派发平台之前只读检查重建是否�
   const validate = read('build').split('\n  validate-runtime:')[1].split('\n  build-cache:')[0];
   assert.match(validate, /packages: read[\s\S]+actions\/install@[\s\S]+CACHE_TOKEN: \$\{\{ github.token \}\}[\s\S]*nixcache check-scheduling --repo "\$CACHE_REPO" --github-token-stdin[\s\S]+PRIVATE_REPO_ACCESS_TOKEN/);
   assert.doesNotMatch(validate, /packages: write|continue-on-error/);
+});
+
+test('升级时先验证现有元数据，仅在 Darwin 平台作业运行发行件检查', () => {
+  const workflow = read('build');
+  const [validate, platform] = workflow.split('\n  build-cache:');
+  assert.match(validate, /nixcache check-scheduling[\s\S]+if: vars\.NIXCACHE_GHCR_ROLLOUT == 'acceptance'\n[\s\S]+nixcache metadata --repo "\$CACHE_REPO" --public-key "\$CACHE_PUBLIC_KEY" --github-token-stdin[\s\S]+PRIVATE_REPO_ACCESS_TOKEN/);
+  assert.doesNotMatch(workflow, /nixcache rebuild-index/);
+  const build = platform.split('\n  publish-index:')[0];
+  assert.match(build, /actions\/install@[\s\S]+if: runner\.os == 'macOS' && vars\.NIXCACHE_GHCR_ROLLOUT == 'acceptance'[\s\S]+codesign --verify --strict[\s\S]+nixcache --version[\s\S]+nixcache check-scheduling/);
 });
