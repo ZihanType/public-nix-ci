@@ -18,6 +18,11 @@ const runners = new Map([
   ['x86_64-linux', 'ubuntu-22.04'],
 ]);
 
+// 登记、构建和选择回执均使用同一份 Runner 映射。
+export function supportedSystem(system) {
+  return runners.has(system);
+}
+
 export function planSystems(counts) {
   const targets = [], missing = [];
   for (const [system, count] of Object.entries(counts)) {
@@ -33,6 +38,7 @@ export function planSystems(counts) {
 }
 
 export function buildTargets(system, managers) {
+  assert.ok(supportedSystem(system), '不支持的构建平台');
   const targets = [];
   for (const [manager, names] of Object.entries(managers)) {
     // 双引号保留名称中的点号，拒绝会改变属性路径或输出选择的字符。
@@ -54,7 +60,11 @@ function evaluate(path, expression) {
 function scope(dir, system, repo) {
   const { GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: runAttempt } = process.env;
   const inputId = readFileSync(join(dir, 'input-id'), 'utf8').trim();
-  assert.ok(runId && runAttempt && repo && system && inputId, '缺少本轮输入或构建上下文');
+  assert.ok(repo && system && inputId, '缺少本轮输入或构建上下文');
+  // 与工具的正 u64 编号一致。保留十进制文本，避免 JSON 数字丢失精度。
+  for (const id of [runId, runAttempt]) {
+    assert.ok(/^[1-9][0-9]*$/.test(id) && BigInt(id) < 2n ** 64n, '无效运行编号或尝试编号');
+  }
   assert.ok(inputId === inputIdentity(), '私有提交或锁文件与本轮输入不符');
   // 预热允许改写 flake.lock，其他配置变动不能沿用旧目标。
   execFileSync('git', ['diff', '--quiet', 'HEAD', '--', '.', ':(exclude)flake.lock']);
@@ -79,7 +89,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   assert.ok(['true','false'].includes(values.observe), '无效观测选项');
   const observe = values.observe === 'true';
   if (process.argv[2] !== 'plan') {
-    assert.ok(system && /^[a-z0-9_]+-[a-z0-9_]+$/.test(system), '缺少构建平台');
+    assert.ok(supportedSystem(system), '构建平台缺失或不支持');
     assert.ok(session === undefined || session.length > 0, '缺少构建会话');
   }
   if (process.argv[2] === 'plan') {

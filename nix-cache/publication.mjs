@@ -5,6 +5,7 @@ import { appendFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { capacityFailure } from './recovery.mjs';
+import { supportedSystem } from './build-systems.mjs';
 
 const capture = '上传运行时及构建依赖并生成回执';
 const complete = '已保存完整构建回执';
@@ -19,7 +20,10 @@ function receipt(system, jobs, attempt, annotations) {
     .sort((a,b) => a.run_attempt - b.run_attempt);
   const job = runs.at(-1);
   assert.ok(job && job.status === 'completed' && Array.isArray(job.steps));
-  assert.equal(runs.filter(r => r.run_attempt === job.run_attempt).length,1);
+  // 首次执行和后来复制的记录都必须唯一，不能用重复的历史记录确定回执归属。
+  const attempts = runs.map(r => r.run_attempt);
+  assert.ok(attempts.every(value => Number.isSafeInteger(value) && value > 0));
+  assert.equal(new Set(attempts).size, attempts.length);
   // 重跑失败任务时 GitHub 会用新的任务编号复制其他平台的原执行记录。
   // 回执仍绑定实际执行的尝试，按 Runner 和原始起止时间找到首次记录。
   const original = runs.find(r => r.runner_id === job.runner_id && r.started_at === job.started_at &&
@@ -28,7 +32,7 @@ function receipt(system, jobs, attempt, annotations) {
   assert.ok(Number.isSafeInteger(execution) && execution > 0);
   const missing = (build,publish) => ({execution,build,publish,receipt:'无回执'});
   if (capacityFailure(job,annotations)) return {...missing('未分配到 Runner','未执行'),capacity:true};
-  assert.ok(job.runner_id > 0 && job.started_at && job.completed_at);
+  assert.ok(Number.isSafeInteger(job.runner_id) && job.runner_id > 0 && job.started_at && job.completed_at);
   const passed = name => job.steps.some(s => s.name === name && s.conclusion === 'success');
   const [marker,...others] = [complete,partial,empty].filter(passed);
   // 上传中断或之前的步骤失败时，只排除此平台，不可倒取上一次执行的附件。
@@ -61,9 +65,10 @@ function receipt(system, jobs, attempt, annotations) {
 }
 
 export function publication(systems, jobs, attempt, annotations) {
+  assert.ok(Number.isSafeInteger(attempt) && attempt > 0);
   assert.ok(systems.length && new Set(systems).size === systems.length);
   const results = systems.map(system => {
-    assert.match(system,/^[a-z0-9_]+-[a-z0-9_]+$/);
+    assert.ok(supportedSystem(system), '不支持的回执平台');
     return {system,...receipt(system,jobs,attempt,annotations)};
   });
   // 快照轮次跟随实际构建。重跑平台即使没有新回执，也须区分于只读验收重试。

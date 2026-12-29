@@ -18,6 +18,7 @@ test('同一平台的不同管理器可构建同名实例，实例名中的点�
     'path:.#ci.builds.x86_64-linux."system-manager"."work"',
     'path:.#ci.builds.x86_64-linux."system-manager"."other.host"',
   ]);
+  assert.throws(() => buildTargets('unknown-linux', { nixos:['work'] }), /平台/);
   assert.throws(() => buildTargets(system, { nixos:[] }));
   assert.throws(() => buildTargets(system, { nixos:['unclosed"'] }));
   assert.throws(() => buildTargets(system, { 'bad"':['work'] }));

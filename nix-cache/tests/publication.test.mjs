@@ -174,3 +174,15 @@ test('平台日志上传故障已告警时仍发布成功回执，其他失败�
   built.steps.push(step('停止 Runner 内的 GHCR 读取代理','failure'));
   assert.throws(()=>publication([linux],[built],1));
 });
+
+test('拒绝未知平台、重复来源尝试和无效的 Runner 编号', () => {
+  const first = job(linux, complete);
+  const copy = {...first, id:21, run_attempt:2};
+  assert.throws(() => publication([linux,linux], [first], 1));
+  assert.throws(() => publication(['unknown-linux'], [job('unknown-linux',complete)], 1), /平台/);
+  assert.throws(() => publication([linux], [first,first,copy], 2));
+  for (const value of [0, -1, 1.5, '1', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => publication([linux], [first], value));
+    assert.throws(() => publication([linux], [{...first, runner_id:value}], 1));
+  }
+});
