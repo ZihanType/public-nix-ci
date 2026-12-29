@@ -13,7 +13,7 @@ test('修复和领取共用 GHCR 写作业，手动复核不需要原快照或�
   for (const stage of ['repair','repair-recovered']) {
     const job = source.split('\n  '+stage+':\n')[1]?.split(/\n  [\w-]+:\n/)[0];
     assert.ok(job,stage);
-    assert.match(job,/uses: ZihanType\/nixcache-oci\/actions\/install@v14\.0\.3/);
+    assert.match(job,/uses: ZihanType\/nixcache-oci\/actions\/install@v15\.0\.0/);
     assert.doesNotMatch(job,/id-token|actions\/cost|METADATA_URL|NIXCACHE_OPERATIONS|actions: write/);
     assert.match(job,/packages: write/);
     if (stage === 'repair-recovered') {
@@ -42,8 +42,9 @@ test('只有独立修复工作流在原构建结束后排队复核，验收不�
   assert.doesNotMatch(dispatch, /id-token:|packages:|secrets\.|nixcache-oci/);
   assert.match(repair, /workflow_run:\n    workflows: \[build-nix-cache\]\n    types: \[completed\]\n    branches: \[main\]/);
   assert.doesNotMatch(repair, /id-token:|NIXCACHE_METADATA_URL/);
-  assert.match(repair, /uses: ZihanType\/nixcache-oci\/actions\/install@v14\.0\.3/);
-  assert.match(repair, /nixcache snapshot repair/);
+  assert.match(repair, /uses: ZihanType\/nixcache-oci\/actions\/install@v15\.0\.0/);
+  assert.match(repair, /nixcache snapshot repair --input snapshot\.enc --diagnostics verify-diagnostic\.enc/);
+  assert.match(repair, /--source-run "\$SOURCE_RUN" --source-attempt "\$SOURCE_ATTEMPT"/);
   assert.match(repair, /packages: write/);
   assert.doesNotMatch(repair, /SIGNING_KEY|CLOUDFLARE|actions: write/);
   assert.doesNotMatch(build.split('\n  verify-publication:')[1].split('\n  report-uploads:')[0],

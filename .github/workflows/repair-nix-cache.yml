@@ -28,7 +28,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: ZihanType/nixcache-oci/actions/install@v14.0.3
+      - uses: ZihanType/nixcache-oci/actions/install@v15.0.0
       - env:
           CACHE_TOKEN: ${{ github.token }}
         run: |
@@ -89,7 +89,7 @@ jobs:
               .workflow_run.head_repository_id == $run.head_repository.id) |
             .id | tostring | select(test("^[1-9][0-9]*$"))' <<<"$list")
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
-      - uses: ZihanType/nixcache-oci/actions/install@v14.0.3
+      - uses: ZihanType/nixcache-oci/actions/install@v15.0.0
       - if: steps.evidence.outputs.artifact != ''
         uses: actions/download-artifact@v8
         with:
