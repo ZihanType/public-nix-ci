@@ -1,6 +1,6 @@
 # 私有 Nix 二进制缓存
 
-为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。所有平台共用一个 GHCR 生产索引。本仓库的工作流和原生工具统一固定到 [nixcache-oci v17.3.0](https://github.com/ZihanType/nixcache-oci/releases/tag/v17.3.0)。[升级切换](#升级切换)保留路径受控清单和归档。
+为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。所有平台共用一个 GHCR 生产索引。本仓库的工作流和原生工具统一固定到 [nixcache-oci v18.0.0](https://github.com/ZihanType/nixcache-oci/releases/tag/v18.0.0)。[升级切换](#升级切换)保留路径受控清单和归档。
 
 ## 长期需求与验收条件
 
@@ -179,7 +179,7 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 
 增量验收跳过磁盘清理。完整验收只在预计空间不足时清理一次性托管 Runner 的预装工具。验证文件缓存使用 zstd，各平台顺序验收并及时释放数据。个人设备的首次切换验证另行从空缓存下载双平台探针。
 
-个人设备的独立只读凭据、回环认证和分段下载见[本地代理说明](https://github.com/ZihanType/nixcache-oci/blob/v17.3.0/docs/operations.md#个人设备)。构建任务使用工作流凭据，默认关闭分段。客户端的分段、重试和本地进度不会传入 CI 报告。
+个人设备的独立只读凭据、回环认证和分段下载见[本地代理说明](https://github.com/ZihanType/nixcache-oci/blob/v18.0.0/docs/operations.md#个人设备)。构建任务使用工作流凭据，默认关闭分段。客户端的分段、重试和本地进度不会传入 CI 报告。
 
 ## CI 缓存优先级与测速
 
@@ -198,7 +198,7 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 
 [构建工作流](../.github/workflows/build-nix-cache.yml)向 `capture` 传入仓库、平台、附件密钥、输入标识文件和 `build-json`。后者记录本次 `nix build --json` 的全部选定输出，构建失败时改用带 `failedBuild` 的报告。工具按路径去重，核对运行时闭包及已实现的构建依赖。
 
-上传代理只向 `https://cache.nixos.org/<路径哈希>.narinfo` 匿名查询[官方签名](https://github.com/ZihanType/nixcache-oci/blob/v17.3.0/docs/operations.md#官方缓存查询)。每次请求最多 5 秒，没有关闭该查询的开关。
+上传代理只向 `https://cache.nixos.org/<路径哈希>.narinfo` 匿名查询[官方签名](https://github.com/ZihanType/nixcache-oci/blob/v18.0.0/docs/operations.md#官方缓存查询)。每次请求最多 5 秒，没有关闭该查询的开关。
 
 - 构建前已获授权的图内路径未命中私有缓存且仅有第三方签名时，可以查询官方缓存。超时、查询失败或签名无效时，代理可按已核实的归属私有上传。
 - 构建前，代理将已选派生声明的其余输出记为候选，仅限登记时已知完整路径的输出，不主动构建。收尾时须核实同一派生中已实现的选定输出直接或间接引用了该候选，且候选已在本机实现、完整路径与登记值精确匹配。
@@ -206,7 +206,7 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 - 仍缺证时，即使依赖没有签名，也先按哈希补查。若本机有同名官方签名却无法通过验签，同派生候选直接拒发回执，不再查询，图外依赖仍可补查。若补查超时、响应无效或返回的官方签名未通过验签，两类路径均拒发平台回执。
 - 只有官方明确返回 HTTP 404，代理才可为核实过的同派生候选签名并补传到私有缓存。其他图外依赖一律禁止私有签名或上传，收到 404 时拒发整个平台的回执。
 
-已验签的同哈希路径全名、NAR 散列、未压缩大小或引用集合与本机冲突时，同样拒发平台回执。独立产物继续补漏，整轮仍失败。逐项失败路径和原因只在[加密诊断](https://github.com/ZihanType/nixcache-oci/blob/v17.3.0/docs/operations.md#加密附件)中交付。
+已验签的同哈希路径全名、NAR 散列、未压缩大小或引用集合与本机冲突时，同样拒发平台回执。独立产物继续补漏，整轮仍失败。逐项失败路径和原因只在[加密诊断](https://github.com/ZihanType/nixcache-oci/blob/v18.0.0/docs/operations.md#加密附件)中交付。
 
 除输入变化和构建计划外，捕获阶段仅显示筛选后的计数、请求与耗时。免上传的路径仍在捕获集合内，官方签名保存在回执中供发布时离线复核。已有私有副本继续复用和续期。
 

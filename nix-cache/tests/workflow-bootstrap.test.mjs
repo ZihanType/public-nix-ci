@@ -25,12 +25,14 @@ test('初始化、构建、GC、统计共用固定排队锁，同次构建按发
   assert.match(build, /build-nix-cache request=\$\{\{ github.event.client_payload.request_id \|\| github.run_id \}\}/);
   for (const workflow of [init,build,gc,report,read('rebuild-nix-cache.yml'),read('repair-nix-cache.yml')]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v17.3.0'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v18.0.0'));
   }
   const darwin = build.split('在 Darwin 缓存构建中验证发行件')[1].split('      - name:')[0];
-  for (const option of ['--input-dir', '--output-dir', '--backup', '--allow-dialog', '--non-interactive']) {
+  for (const option of ['--input-dir', '--output-dir', '--artifact-key-file', '--non-interactive']) {
     assert.ok(darwin.includes(option), option);
   }
+  assert.doesNotMatch(darwin, /--(?:backup|artifact-key-stored|allow-dialog)\b/);
+  assert.match(darwin, /nixcache proxy --help .*--non-interactive/);
   assert.match(darwin, /nixcache artifact decrypt --help[\s\S]+nixcache report --help/);
   assert.ok(build.includes('nixcache-oci/actions/capture@') && build.includes('nixcache-oci/actions/finish@'));
   assert.equal(build.match(/public-key: .*env.CACHE_PUBLIC_KEY/g)?.length,4);

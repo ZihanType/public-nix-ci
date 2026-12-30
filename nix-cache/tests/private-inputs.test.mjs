@@ -129,7 +129,7 @@ test('原生程序与工作流一起升级，可直接执行调度检查、重�
   const options = {encoding:'utf8', env:{PATH:process.env.PATH}};
   const version = spawnSync('nixcache',['--version'],options);
   if (version.error?.code === 'ENOENT' && !process.env.GITHUB_ACTIONS) return t.skip('本地未安装原生工具');
-  if (process.env.GITHUB_ACTIONS) assert.equal(version.stdout?.trim(),'nixcache 17.3.0');
+  if (process.env.GITHUB_ACTIONS) assert.equal(version.stdout?.trim(),'nixcache 18.0.0');
   else assert.match(version.stdout?.trim(),/^nixcache (?:[0-9]+\.[0-9]+\.[0-9]+|test-ghcr)$/);
   const commands = {
     metadata:['--repo','--public-key','--github-token-stdin'],
@@ -138,13 +138,16 @@ test('原生程序与工作流一起升级，可直接执行调度检查、重�
     'snapshot repair-recovered':['--repo','--public-key','--github-token-stdin'],
     'snapshot repair':['--diagnostic-output','--claim-retry','--input','--diagnostics','--source-run','--source-attempt'],
     'inventory':['--output','--request-budget'],
-    'artifact decrypt':['--input-dir','--output-dir','--artifact-key-stored','--backup','--allow-dialog','--non-interactive'],
-    report:['--artifact-key-stored','--backup','--allow-dialog','--non-interactive'],
+    'artifact decrypt':['--input-dir','--output-dir','--artifact-key-file'],
+    report:['--artifact-key-file'],
     'artifact check-key':['--artifact-key-file'], 'artifact seal':['inputs','metrics','diagnostic'], 'artifact open':['inputs','--repo','--run-id','--run-attempt','--system'],
   };
   for (const [command,values] of Object.entries(commands)) {
     const help = spawnSync('nixcache',[...command.split(' '),'--help'],options);
     assert.equal(help.status,0,command);
+    if (command === 'artifact decrypt' || command === 'report') {
+      assert.doesNotMatch(help.stdout,/--(?:artifact-key-stored|backup|allow-dialog|non-interactive|github-token-stored)\b/);
+    }
     for (const value of values) assert.ok(help.stdout.includes(value),command+' '+value);
   }
 });
@@ -169,7 +172,7 @@ test('下载后的多平台日志保留各自目录，非交互解密不向公�
     assert.equal(result.status,0,result.stderr);
   }
   const decrypt = () => spawnSync('nixcache',['artifact','decrypt','--input-dir','logs',
-    '--output-dir','private','--non-interactive','--artifact-key-file','key'],options);
+    '--output-dir','private','--artifact-key-file','key'],options);
   const result = decrypt();
   assert.equal(result.status,0,result.stderr);
   assert.equal(result.stdout,'');
