@@ -50,7 +50,7 @@
 
 每个系统平台的 `nix build` 成功后，[平台构建日志](docs/adr/0025-keep-successful-build-logs-private.md)按实际执行的尝试单独加密，保留 **7 天**。即使后续捕获、统一发布、验收或另一平台失败，仍会尝试上传。只重跑 macOS 时，Linux 日志仍在原尝试的附件中。构建本身失败时查看原有的 `diagnostic-<系统平台>-attempt-<尝试编号>`。
 
-在本机用 fish 下载并查看构建活动耗时最长的十项。将运行编号、平台和尝试编号换成实际值。解密方式见[私有输入和附件](#私有输入和附件)，请勿将明文贴入公开日志。
+在本机用 fish 下载并查看构建活动耗时最长的十项。将运行编号、平台和尝试编号换成实际值，`$artifact_file` 指向本机附件密钥文件。解密方式见[私有输入和附件](#私有输入和附件)，请勿将明文贴入公开日志。
 
 ```fish
 set run 123456789
@@ -59,7 +59,7 @@ set attempt 1
 set logs (mktemp -d)
 gh run download $run -R ZihanType/public-nix-ci -D "$logs" \
     -n "nixcache-build-log-$system-attempt-$attempt"
-nixcache artifact decrypt --artifact-key-stored "$logs/timing.json.gz.enc" --output "$logs/timing.json.gz"
+nixcache artifact decrypt --artifact-key-file "$artifact_file" "$logs/timing.json.gz.enc" --output "$logs/timing.json.gz"
 gzip -dc "$logs/timing.json.gz" | jq '{complete, longest: ([.activities[] | select(.kind == "build" and .durationMs != null)] | sort_by(-.durationMs) | .[:10])}'
 ```
 
@@ -77,22 +77,22 @@ gzip -dc "$logs/timing.json.gz" | jq '{complete, longest: ([.activities[] | sele
 
 独立修复与每次复验领取分别使用 `--diagnostic-output` 保存诊断，`--diagnostics` 始终读取原始验收证据。修复作业在清理各自的临时目录前加密，统一上传七天。调度作业不持有密钥。操作前按原构建提交核对验收工具版本，不同版本的材料需要重新构建。
 
-首次部署前按[附件管理说明](https://github.com/ZihanType/nixcache-oci/blob/v17.3.0/docs/operations.md#加密附件)准备密钥。构建输入、平台回执、发布计划、未提交凭据和发布记录都加密保留 2 天，GC 明细和敏感故障诊断加密保留 7 天，上传量汇总、加密盘点与加密观测记录保留 30 天。下载并解压后，用 `nixcache artifact decrypt --artifact-key-stored file.enc --output result.json` 恢复。无人值守验证时追加 `--non-interactive`，凭据不可静默取得时停止。其他机器可从私有仓库的 `artifact-key.age` 交互导入，备份密码不随仓库同步。计量只含请求计数和字节。历史运行按原保存期限到期。
+工作流使用 `NIXCACHE_ARTIFACT_KEY` 加密附件。本地通过 `--artifact-key-file` 指定保存同一把密钥的文件。构建输入、平台回执、发布计划、未提交凭据和发布记录都加密保留 2 天，GC 明细和敏感故障诊断加密保留 7 天，上传量汇总、加密盘点与加密观测记录保留 30 天。下载并解压后，用 `nixcache artifact decrypt --artifact-key-file "$artifact_file" file.enc --output result.json` 恢复。计量只含请求计数和字节。历史运行按原保存期限到期。
 
 ### 在 SSH 或本机对话中分析多份日志
 
-按附件名称分别下载，保持平台和尝试编号对应的目录。示例使用 fish，在 SSH 会话分配控制终端后，只需输入一次备份密码。标准输入可用于管道。
+按附件名称分别下载，保持平台和尝试编号对应的目录。示例使用 fish，`$artifact_file` 指向本机附件密钥文件。解密不需要控制终端或桌面授权。
 
 ```fish
 set run 123456789
 set work (path resolve (mktemp -d))
 gh run download $run -R ZihanType/public-nix-ci -p 'nixcache-build-log-*' -D "$work/logs"
-nixcache artifact decrypt --input-dir "$work/logs" --output-dir "$work/clear" --backup artifact-key.age
+nixcache artifact decrypt --input-dir "$work/logs" --output-dir "$work/clear" --artifact-key-file "$artifact_file"
 ```
 
-在本机桌面让 AI 分析时，可在最后一条命令末尾加 `--allow-dialog`，让工具等待用户在隐藏窗口输入密码。已保存附件密钥时，用 `--artifact-key-stored` 替换 `--backup artifact-key.age`。macOS 默认静默读取，加 `--allow-dialog` 才允许系统按需授权。历史报告采用相同选项，选中加密内容后才取密钥。公开工作流不使用桌面交互。
+历史报告也通过文件读取附件密钥，只在选中加密内容后读取。
 
-批量解密保留相对目录，只去掉最后的 `.enc`，解密后的 `events.log.gz` 和 `timing.json.gz` 仍需用 `gzip -dc` 读取。不要混入由独立锁文件密钥保护的 `flake.lock.enc`。输出目录与输入目录必须分开，已有文件不会被覆盖。部分失败时保留成功文件，返回非零，单独重试失败项。不要把密码或密钥交给 AI，分析结束后清理明文。
+批量解密保留相对目录，只去掉最后的 `.enc`，解密后的 `events.log.gz` 和 `timing.json.gz` 仍需用 `gzip -dc` 读取。不要混入由独立锁文件密钥保护的 `flake.lock.enc`。输出目录与输入目录必须分开，已有文件不会被覆盖。部分失败时保留成功文件，返回非零，单独重试失败项。只向分析工具提供文件路径，不在对话中粘贴密钥，分析结束后清理明文。
 
 ## 日常流程
 
@@ -222,7 +222,7 @@ Runner 启用 `keep-derivations` 和 `keep-outputs`，在本次上传前保留�
 
 每日 `report-nix-cache.yml` 只申请 `contents: read` 和 `packages: read`，调用 `report` Action 的 `inventory` 模式。使用构建时同一个目标和可信公钥，扫描前后复核 GHCR 入口及版本，归档仅用 HEAD 核实保存大小，按压缩后内容摘要去重。盘点失败仍保存能生成的加密明细。
 
-本地 `nixcache report overview --repo ZihanType/public-nix-ci --github-token-file /path/to/token --artifact-key-stored --days 14 --html cache.html` 按运行和尝试对照可用样本。按同平台、用途、输入和缓存状态比较整轮耗时、传输量、重叠、收尾等待及发布延迟。复用已有正文不计入上传量，失败重试和重复传输计入。
+本地 `nixcache report overview --repo ZihanType/public-nix-ci --github-token-file /path/to/token --artifact-key-file "$artifact_file" --days 14 --html cache.html` 按运行和尝试对照可用样本。按同平台、用途、输入和缓存状态比较整轮耗时、传输量、重叠、收尾等待及发布延迟。复用已有正文不计入上传量，失败重试和重复传输计入。
 
 存储统计的 Run Summary 顶部显示 GHCR 可核算占用和采集起止时间，下面列出：
 
@@ -355,7 +355,7 @@ macOS 系统构建固定使用 `macos-26`，目标为 `aarch64-darwin`。Runner 
 
 ## 本地查看统计
 
-准备仅限当前用户读取的 GitHub 令牌文件，并在本机凭据库中保存附件密钥。运行 `nixcache report overview --repo ZihanType/public-nix-ci --github-token-file /path/to/token --artifact-key-stored --days 30 --html cache.html`。这里的 `--repo` 指保存历史工作流的仓库。页面可离线查看。用 `uploads`、`reuse` 或 `retention` 单独查询，追加 `--json` 可导出汇总。
+分别准备仅限当前用户读取的 GitHub 令牌文件和附件密钥文件。运行 `nixcache report overview --repo ZihanType/public-nix-ci --github-token-file /path/to/token --artifact-key-file "$artifact_file" --days 30 --html cache.html`。这里的 `--repo` 指保存历史工作流的仓库。页面可离线查看。用 `uploads`、`reuse` 或 `retention` 单独查询，追加 `--json` 可导出汇总。
 
 按北京时间自然日、平台和常规构建或预热分别累计路径数与 NAR 字节。私有覆盖率使用捕获集合，实际复用率排除构建前已有路径及探针。来源不明单列，缺失数据会告警。收集至少 14 个完整观测日后，按[路径用途回放](docs/adr/0016-measure-reuse-before-changing-retention.md)比较运行时 3 或 7 天、构建依赖 1 或 3 天、探针固定 3 天的四种组合。生产继续统一保留 3 天。
 
