@@ -186,3 +186,17 @@ test('拒绝未知平台、重复来源尝试和无效的 Runner 编号', () => 
     assert.throws(() => publication([linux], [{...first, runner_id:value}], 1));
   }
 });
+
+test('附带诊断上传失败且已告警，完整或部分回执仍可发布，原失败保持不变', () => {
+  for (const marker of [complete,partial]) {
+    const built = job(linux,marker);
+    built.steps.push(step('保存加密诊断','failure'));
+    assert.throws(()=>publication([linux],[built],1));
+    built.steps.push(step('提示诊断交付失败'));
+    const result = publication([linux],[built],1);
+    assert.equal(result.complete,marker === complete);
+    assert.match(result.summary,marker === complete ? /待发布/ : /待部分发布/);
+    built.steps.push(step(capture,'failure'));
+    assert.throws(()=>publication([linux],[built],1));
+  }
+});

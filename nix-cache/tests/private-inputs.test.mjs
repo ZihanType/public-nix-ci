@@ -129,14 +129,14 @@ test('原生程序与工作流一起升级，可直接执行调度检查、重�
   const options = {encoding:'utf8', env:{PATH:process.env.PATH}};
   const version = spawnSync('nixcache',['--version'],options);
   if (version.error?.code === 'ENOENT' && !process.env.GITHUB_ACTIONS) return t.skip('本地未安装原生工具');
-  if (process.env.GITHUB_ACTIONS) assert.equal(version.stdout?.trim(),'nixcache 16.0.0');
+  if (process.env.GITHUB_ACTIONS) assert.equal(version.stdout?.trim(),'nixcache 17.0.0');
   else assert.match(version.stdout?.trim(),/^nixcache (?:[0-9]+\.[0-9]+\.[0-9]+|test-ghcr)$/);
   const commands = {
     metadata:['--repo','--public-key','--github-token-stdin'],
     'check-scheduling':['--rebuilt-at','--repo','--github-token-stdin'], 'rebuild-index':['--repo','--public-key','--github-token-stdin'],
     'snapshot retries':['--run-repository','--run-id','--run-attempt','--github-token-file'],
     'snapshot repair-recovered':['--repo','--public-key','--github-token-stdin'],
-    'snapshot repair':['--claim-retry','--input','--diagnostics','--source-run','--source-attempt'],
+    'snapshot repair':['--diagnostic-output','--claim-retry','--input','--diagnostics','--source-run','--source-attempt'],
     'inventory':['--output','--request-budget'],
     'artifact check-key':['--artifact-key-file'], 'artifact seal':['inputs','metrics','diagnostic'], 'artifact open':['inputs','--repo','--run-id','--run-attempt','--system'],
   };

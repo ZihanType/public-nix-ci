@@ -44,7 +44,9 @@ function receipt(system, jobs, attempt, annotations) {
   }
   assert.ok(marker && !others.length && captures.length === 1 && passed(capture));
   // 捕获、代理、回执上传和清理失败均不能忽略。
-  const failed = job.steps.filter(s => s.conclusion === 'failure');
+  // 仅接受已明确告警的附带诊断上传失败。构建失败时要求的原始诊断仍须成功。
+  const failed = job.steps.filter(s => s.conclusion === 'failure' &&
+    !(s.name === '保存加密诊断' && passed('提示诊断交付失败')));
   assert.ok(job.steps.every(s => ['success','skipped','failure'].includes(s.conclusion)));
   if (marker === complete) {
     // 日志不是发布凭据。即使步骤记录保留上传失败，也只接受已告警且作业成功的情况。
