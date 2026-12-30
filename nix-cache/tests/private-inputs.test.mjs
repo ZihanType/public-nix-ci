@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -129,7 +129,7 @@ test('原生程序与工作流一起升级，可直接执行调度检查、重�
   const options = {encoding:'utf8', env:{PATH:process.env.PATH}};
   const version = spawnSync('nixcache',['--version'],options);
   if (version.error?.code === 'ENOENT' && !process.env.GITHUB_ACTIONS) return t.skip('本地未安装原生工具');
-  if (process.env.GITHUB_ACTIONS) assert.equal(version.stdout?.trim(),'nixcache 17.0.0');
+  if (process.env.GITHUB_ACTIONS) assert.equal(version.stdout?.trim(),'nixcache 17.3.0');
   else assert.match(version.stdout?.trim(),/^nixcache (?:[0-9]+\.[0-9]+\.[0-9]+|test-ghcr)$/);
   const commands = {
     metadata:['--repo','--public-key','--github-token-stdin'],
@@ -138,12 +138,47 @@ test('原生程序与工作流一起升级，可直接执行调度检查、重�
     'snapshot repair-recovered':['--repo','--public-key','--github-token-stdin'],
     'snapshot repair':['--diagnostic-output','--claim-retry','--input','--diagnostics','--source-run','--source-attempt'],
     'inventory':['--output','--request-budget'],
+    'artifact decrypt':['--input-dir','--output-dir','--artifact-key-stored','--backup','--allow-dialog','--non-interactive'],
+    report:['--artifact-key-stored','--backup','--allow-dialog','--non-interactive'],
     'artifact check-key':['--artifact-key-file'], 'artifact seal':['inputs','metrics','diagnostic'], 'artifact open':['inputs','--repo','--run-id','--run-attempt','--system'],
   };
   for (const [command,values] of Object.entries(commands)) {
     const help = spawnSync('nixcache',[...command.split(' '),'--help'],options);
     assert.equal(help.status,0,command);
     for (const value of values) assert.ok(help.stdout.includes(value),command+' '+value);
+  }
+});
+
+test('下载后的多平台日志保留各自目录，非交互解密不向公开输出写入正文', t => {
+  if (spawnSync('nixcache',['--version']).error?.code === 'ENOENT' && !process.env.GITHUB_ACTIONS) {
+    return t.skip('本地未安装原生工具');
+  }
+  const {cwd,env} = fixture(t);
+  const options = {cwd,env:{PATH:env.PATH,GITHUB_ACTIONS:'true'},encoding:'utf8'};
+  writeFileSync(join(cwd,'key'),env.ARTIFACT_KEY,{mode:0o600});
+  const samples = new Map();
+  for (const system of ['x86_64-linux','aarch64-darwin']) {
+    const folder = 'nixcache-build-log-' + system + '-attempt-1';
+    const body = randomBytes(64);
+    samples.set(folder,body);
+    mkdirSync(join(cwd,'logs',folder),{recursive:true});
+    writeFileSync(join(cwd,'sample'),body);
+    const result = spawnSync('nixcache',['artifact','seal','diagnostic','sample',
+      join('logs',folder,'timing.json.gz.enc'),'--system',system,'--repo','test/cache',
+      '--run-repository','test/ci','--run-id','43','--run-attempt','1','--artifact-key-file','key'],options);
+    assert.equal(result.status,0,result.stderr);
+  }
+  const decrypt = () => spawnSync('nixcache',['artifact','decrypt','--input-dir','logs',
+    '--output-dir','private','--non-interactive','--artifact-key-file','key'],options);
+  const result = decrypt();
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(result.stdout,'');
+  const repeated = decrypt();
+  assert.notEqual(repeated.status,0);
+  assert.equal(repeated.stdout,'');
+  assert.doesNotMatch(repeated.stderr,/timing|nixcache-build-log/);
+  for (const [folder,body] of samples) {
+    assert.deepEqual(readFileSync(join(cwd,'private',folder,'timing.json.gz')),body);
   }
 });
 
