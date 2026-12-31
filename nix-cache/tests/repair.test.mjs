@@ -13,7 +13,7 @@ test('修复和领取共用 GHCR 写作业，手动复核不需要原快照或�
   for (const stage of ['repair','repair-recovered']) {
     const job = source.split('\n  '+stage+':\n')[1]?.split(/\n  [\w-]+:\n/)[0];
     assert.ok(job,stage);
-    assert.match(job,/uses: ZihanType\/nixcache-oci\/actions\/install@v19\.0\.0/);
+    assert.match(job,/uses: ZihanType\/nixcache-oci\/actions\/install@v19\.0\.1/);
     assert.doesNotMatch(job,/id-token|actions\/cost|METADATA_URL|NIXCACHE_OPERATIONS|actions: write/);
     assert.match(job,/packages: write/);
     if (stage === 'repair-recovered') {
@@ -42,7 +42,7 @@ test('只有独立修复工作流在原构建结束后排队复核，验收不�
   assert.doesNotMatch(dispatch, /id-token:|packages:|secrets\.|nixcache-oci/);
   assert.match(repair, /workflow_run:\n    workflows: \[build-nix-cache\]\n    types: \[completed\]\n    branches: \[main\]/);
   assert.doesNotMatch(repair, /id-token:|NIXCACHE_METADATA_URL/);
-  assert.match(repair, /uses: ZihanType\/nixcache-oci\/actions\/install@v19\.0\.0/);
+  assert.match(repair, /uses: ZihanType\/nixcache-oci\/actions\/install@v19\.0\.1/);
   assert.match(repair, /node nix-cache\/reverify.mjs repair/);
   assert.match(repair, /continue-on-error: true[\s\S]*repair-diagnostics\/\*\.enc[\s\S]*retention-days: 7/);
   assert.match(repair, /steps.diagnostic.outcome == 'failure'/);

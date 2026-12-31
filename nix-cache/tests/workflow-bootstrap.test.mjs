@@ -25,7 +25,7 @@ test('初始化、构建、GC、统计共用固定排队锁，同次构建按发
   assert.match(build, /build-nix-cache request=\$\{\{ github.event.client_payload.request_id \|\| github.run_id \}\}/);
   for (const workflow of [init,build,gc,report,read('rebuild-nix-cache.yml'),read('repair-nix-cache.yml')]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v19.0.0'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v19.0.1'));
   }
   const darwin = build.split('在 Darwin 缓存构建中验证发行件')[1].split('      - name:')[0];
   for (const option of ['--input-dir', '--output-dir', '--artifact-key-file', '--non-interactive']) {
@@ -182,6 +182,18 @@ test('安装代理工具前，Nix 不能请求尚未启动的回环缓存', asyn
     }
   }
   assert.deepEqual(refused, [], '安装工具时代理尚未启动，不应把它配置成可用缓存');
+});
+
+test('预加载和等待就绪可独立交付诊断，关闭代理不需要密钥', () => {
+  const steps = read('build-nix-cache.yml').split('\n      - ').filter(step => step.includes('/actions/proxy@'));
+  assert.deepEqual(steps.map(step => step.match(/operation: (\w+)/)[1]), ['preload','ready','stop']);
+  for (const step of steps.slice(0,2)) {
+    assert.match(step, /artifact-key: .*secrets\.NIXCACHE_ARTIFACT_KEY/);
+    assert.match(step, /repo: .*env\.CACHE_REPO/);
+    assert.match(step, /system: .*env\.BUILD_SYSTEM/);
+  }
+  assert.doesNotMatch(steps[1], /signing-key:|github-token:/);
+  assert.doesNotMatch(steps[2], /artifact-key:/);
 });
 
 test('私有任务仅在代理就绪后构建，失败时仍清理代理', () => {
