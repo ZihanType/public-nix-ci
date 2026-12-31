@@ -65,7 +65,7 @@ jobs:
         with:
           node-version: '26'
 
-      - uses: ZihanType/nixcache-oci/actions/install@v18.0.0
+      - uses: ZihanType/nixcache-oci/actions/install@v19.0.0
       - name: 确认上次索引重建已通过探针验收
         env:
           CACHE_TOKEN: ${{ github.token }}
@@ -186,7 +186,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
-      - uses: ZihanType/nixcache-oci/actions/install@v18.0.0
+      - uses: ZihanType/nixcache-oci/actions/install@v19.0.0
       - name: 在 Darwin 缓存构建中验证发行件
         if: runner.os == 'macOS' && vars.NIXCACHE_GHCR_ROLLOUT == 'acceptance'
         run: |
@@ -243,7 +243,7 @@ jobs:
 
       - name: 启动 Runner 内的 GHCR 读取代理与后台上传
         id: ghcr-proxy
-        uses: ZihanType/nixcache-oci/actions/proxy@v18.0.0
+        uses: ZihanType/nixcache-oci/actions/proxy@v19.0.0
         with:
           operation: preload
           system: ${{ env.BUILD_SYSTEM }}
@@ -266,7 +266,7 @@ jobs:
 
       - name: 等待目标核对和生产索引验签
         id: ready
-        uses: ZihanType/nixcache-oci/actions/proxy@v18.0.0
+        uses: ZihanType/nixcache-oci/actions/proxy@v19.0.0
         with:
           operation: ready
           observe: ${{ env.OBSERVE }}
@@ -296,7 +296,7 @@ jobs:
       # 已启动的代理排空通知、补齐登记范围并自行创建探针，签名密钥只交付一次。
       - name: 上传运行时及构建依赖并生成回执
         id: capture
-        uses: ZihanType/nixcache-oci/actions/capture@v18.0.0
+        uses: ZihanType/nixcache-oci/actions/capture@v19.0.0
         with:
           repo: ${{ env.CACHE_REPO }}
           build-session: ${{ steps.ready.outputs.build-session }}
@@ -317,7 +317,7 @@ jobs:
         run: echo '本平台构建失败，没有已实现的产物。' >> "$GITHUB_STEP_SUMMARY"
       - name: 停止 Runner 内的 GHCR 读取代理
         if: always() && steps.ghcr-proxy.outcome == 'success'
-        uses: ZihanType/nixcache-oci/actions/proxy@v18.0.0
+        uses: ZihanType/nixcache-oci/actions/proxy@v19.0.0
         with:
           operation: stop
       # ADR-0025：按本平台的原始构建结果交付。捕获或其他平台失败不影响排查。
@@ -415,7 +415,7 @@ jobs:
           node nix-cache/publication.mjs
       - name: 安装用于查询生产账本的同版工具
         if: "!cancelled() && steps.receipts.outcome == 'success' && steps.receipts.outputs.systems != '' && steps.receipts.outputs.round == github.run_attempt"
-        uses: ZihanType/nixcache-oci/actions/install@v18.0.0
+        uses: ZihanType/nixcache-oci/actions/install@v19.0.0
       - name: 核对完整验收记录
         if: "!cancelled() && steps.receipts.outcome == 'success' && steps.receipts.outputs.systems != '' && steps.receipts.outputs.round == github.run_attempt"
         id: policy
@@ -430,7 +430,7 @@ jobs:
         if: >-
           !cancelled() && steps.receipts.outcome == 'success' && steps.receipts.outputs.systems != '' &&
           (steps.policy.outcome == 'success' || steps.receipts.outputs.round != github.run_attempt)
-        uses: ZihanType/nixcache-oci/actions/finish@v18.0.0
+        uses: ZihanType/nixcache-oci/actions/finish@v19.0.0
         with:
           observe: ${{ env.OBSERVE }}
           repo: ${{ env.CACHE_REPO }}
@@ -497,10 +497,10 @@ jobs:
       packages: read
     steps:
       - uses: cachix/install-nix-action@v32
-      - uses: ZihanType/nixcache-oci/actions/install@v18.0.0
+      - uses: ZihanType/nixcache-oci/actions/install@v19.0.0
       - name: 核对原快照、探针与归档 · ${{ needs.publish-index.outputs.verification }}
         id: verify
-        uses: ZihanType/nixcache-oci/actions/verify@v18.0.0
+        uses: ZihanType/nixcache-oci/actions/verify@v19.0.0
         with:
           observe: ${{ env.OBSERVE }}
           repo: ${{ env.CACHE_REPO }}
@@ -564,7 +564,7 @@ jobs:
         with:
           persist-credentials: false
       - name: 在 Summary 汇总各次尝试的实际上传量
-        uses: ZihanType/nixcache-oci/actions/report@v18.0.0
+        uses: ZihanType/nixcache-oci/actions/report@v19.0.0
         continue-on-error: true
         with:
           kind: metrics

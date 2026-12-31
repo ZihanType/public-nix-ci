@@ -25,7 +25,7 @@ jobs:
       packages: write
     steps:
       - name: 确认私有且拒绝匿名拉取后，仅为新包建立空索引和账本
-        uses: ZihanType/nixcache-oci/actions/init@v18.0.0
+        uses: ZihanType/nixcache-oci/actions/init@v19.0.0
         with:
           repo: ${{ env.CACHE_REPO }}
           github-token: ${{ github.token }}
@@ -42,7 +42,7 @@ jobs:
       actions: read
     steps:
       - name: 在 Summary 汇总各次尝试的实际上传量
-        uses: ZihanType/nixcache-oci/actions/report@v18.0.0
+        uses: ZihanType/nixcache-oci/actions/report@v19.0.0
         continue-on-error: true
         with:
           kind: metrics
