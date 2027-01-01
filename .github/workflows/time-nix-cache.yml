@@ -6,7 +6,7 @@ on:
     types: [completed]
     branches: [main]
 
-# 不参与生产互斥。只读默认分支的统计脚本和已结束运行的作业时间，不加载其附件或源码。
+# 不参与生产互斥。只读原运行及作业时间，不加载其附件或源码。
 permissions:
   contents: read
   actions: read
@@ -22,20 +22,19 @@ jobs:
     name: 核实公共构建工作流最终用时
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '26'
-      - name: 读取原运行全部尝试，含未通过的验收和报告
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.1
+      - name: 核对原运行及所有已完成的尝试
         env:
-          GH_TOKEN: ${{ github.token }}
+          CACHE_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
-          set -euo pipefail
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs?filter=all&per_page=100" > "$RUNNER_TEMP/jobs-pages.json"
-          node nix-cache/timing.mjs completed
+          export -n CACHE_TOKEN
+          nixcache ci timing --build-prefix Build --publish-job 核对平台回执并统一发布 \
+            --verify-job verify-publication --report-job 本次构建实际上传量 \
+            --run-repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --github-token-stdin --summary "$GITHUB_STEP_SUMMARY" --output "$RUNNER_TEMP/completed-timing.json" \
+            completed --source-run "$SOURCE_RUN" --source-attempt "$SOURCE_ATTEMPT" <<<"${CACHE_TOKEN:?}"
       - uses: actions/upload-artifact@v7
         with:
           name: nixcache-elapsed-${{ github.event.workflow_run.id }}-attempt-${{ github.event.workflow_run.run_attempt }}

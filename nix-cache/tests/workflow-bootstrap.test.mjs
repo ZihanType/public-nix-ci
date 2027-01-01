@@ -18,14 +18,14 @@ test('初始化、构建、GC、统计共用固定排队锁，同次构建按发
   }
   assert.match(build, /fail-fast: false[\s\S]*matrix:[\s\S]*target: .*fromJSON\(needs.validate-runtime.outputs.targets\)/);
   assert.doesNotMatch(build, /Avalon|work-ubuntu|for system in aarch64-darwin/);
-  assert.equal(build.match(/nix flake update --flake/g)?.length, 1);
-  assert.ok(build.indexOf('nix flake update --flake') < build.indexOf('build-systems.mjs plan'));
-  assert.match(build, /nixcache download-inputs[\s\S]+--sealed-diagnostic-output[\s\S]+checkout\.sh/);
+  assert.equal(build.match(/nixcache ci source prewarm/g)?.length, 1);
+  assert.ok(build.indexOf('nixcache ci source prewarm') < build.indexOf('nixcache ci source plan'));
+  assert.match(build, /nixcache download-inputs[\s\S]+--sealed-diagnostic-output[\s\S]+nixcache ci source checkout/);
   assert.doesNotMatch(build, /commit_sha|source_run|NIXCACHE_REVISION|NIXCACHE_LOCK_HASH|NIXCACHE_PROBE_PATH|outputs\.lock_hash/);
   assert.match(build, /build-nix-cache request=\$\{\{ github.event.client_payload.request_id \|\| github.run_id \}\}/);
   for (const workflow of [init,build,gc,report,read('rebuild-nix-cache.yml'),read('repair-nix-cache.yml')]) {
     const versions = [...workflow.matchAll(/uses: ZihanType\/nixcache-oci\/[^@]+@(\S+)/g)];
-    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v20.0.0'));
+    assert.ok(versions.length && versions.every(([,tag]) => tag === 'v20.0.1'));
   }
   const darwin = build.split('在 Darwin 缓存构建中验证发行件')[1].split('      - name:')[0];
   for (const option of ['--input-dir', '--output-dir', '--artifact-key-file', '--non-interactive']) {
@@ -41,7 +41,7 @@ test('初始化、构建、GC、统计共用固定排队锁，同次构建按发
   assert.match(build, /^  build-cache:\n    needs: validate-runtime$/m);
   const uploads = build.split('  report-uploads:')[1].split('  plan-recovery:')[0];
   assert.match(uploads, /needs: \[validate-runtime, build-cache, publish-index\]/);
-  assert.doesNotMatch(uploads, /verify-publication|VERIFY_TIME|CLOUDFLARE|ANALYTICS|kind: usage|packages:/);
+  assert.doesNotMatch(uploads, /needs: .*verify-publication|VERIFY_TIME|CLOUDFLARE|ANALYTICS|kind: usage|packages:/);
   assert.match(uploads, /artifact-key: .*NIXCACHE_ARTIFACT_KEY/);
   assert.match(build, /artifact seal metrics [^\n]+stream\.jsonl[^\n]+metrics\.enc/);
   assert.match(build, /nixcache-upload-build-.*\n +path: .*metrics\.enc/);
@@ -113,8 +113,8 @@ test('从本轮构建结果捕获运行时闭包和已实现的构建依赖', ()
   assert.match(report, /receipt-attempts: .*needs\.publish-index\.outputs\.attempts/);
   assert.match(report, /public-key: .*CACHE_PUBLIC_KEY/);
   const verify = workflow.split('  verify-publication:')[1].split('  report-uploads:')[0];
-  assert.match(verify,/nixcache-verification-attempt-.*\n +path: .*verification-timing\.json/);
-  assert.match(workflow,/node nix-cache\/publication\.mjs[\s\S]*publication-start\.json/);
+  assert.match(verify,/nixcache-verification-attempt-.*\n +path: .*verify-timing\.json/);
+  assert.match(workflow,/nixcache ci select[\s\S]*nixcache stage .*publication start/);
   assert.match(verify,/packages: read[\s\S]+actions\/verify@/);
   assert.match(workflow, /verification:[\s\S]*default: auto\s+options: \[auto, full\]/);
   assert.match(workflow, /node nix-cache\/verification\.mjs/);
@@ -142,7 +142,7 @@ test('构建失败仍可上传和验收，保护诊断、保留失败且不放�
   const publish = workflow.split('\n  publish-index:')[1].split('\n  verify-publication:')[0];
   const verify = workflow.split('\n  verify-publication:')[1].split('\n  report-uploads:')[0];
   assert.match(build,/id: build[\s\S]*continue-on-error: true[\s\S]*failure-ready[\s\S]*if-no-files-found: error[\s\S]*actions\/capture@[\s\S]*failed-build\.json/);
-  assert.match(build,/actions\/capture@[\s\S]*已保存部分构建回执[\s\S]*保留原构建失败[\s\S]*run: exit 1[\s\S]*保存加密构建诊断/);
+  assert.match(build,/actions\/capture@[\s\S]*保留原构建失败[\s\S]*nixcache ci outcome[\s\S]*!cancelled\(\) && steps.outcome.outputs.result[\s\S]*保存加密构建诊断/);
   assert.match(publish,/if: "always\(\) && needs\.validate-runtime\.result == 'success'/);
   const steps = publish.split(/^      - /m).filter(s => s.includes('nixcache-oci/actions/finish@'));
   assert.equal(steps.length,1);
@@ -150,7 +150,7 @@ test('构建失败仍可上传和验收，保护诊断、保留失败且不放�
   assert.match(publish,/packages: write/);
   assert.doesNotMatch(publish+verify,/NIX_SIGNING_KEY|id-token:|metadata-url:|NIXCACHE_METADATA_URL|close-only:/);
   const select=workflow.split('\n  select-publication:')[1].split('\n  publish-index:')[0];
-  assert.match(select,/node nix-cache\/publication\.mjs[\s\S]*node nix-cache\/verification\.mjs/);
+  assert.match(select,/nixcache ci select[\s\S]*node nix-cache\/verification\.mjs/);
   assert.doesNotMatch(select,/packages: write|actions: write/);
   assert.doesNotMatch(publish,/checkout@|node nix-cache/);
   assert.match(publish,/systems: .*env\.SYSTEMS/);
@@ -218,7 +218,11 @@ test('只传递加密输入，每次重跑保留相同操作的来源', () => {
   assert.ok(build.includes('INPUT_ATTEMPT: ${{ needs.validate-runtime.outputs.input-attempt }}'));
   assert.doesNotMatch(build, /GITHUB_ENV|\.outputs\.revision|repository: ZihanType\/nix-configs/);
   assert.match(build, /nixcache build[\s\S]*--build-session .*--proxy-port [\s\S]*--result-file/);
-  assert.match(build, /private-run\.sh prewarm .*nix flake update[^\n]*\n +env -u ARTIFACT_KEY node .*input-changes\.mjs/);
+  assert.match(build, /nixcache ci source prewarm[\s\S]*--sealed-diagnostic-output .*prewarm-diagnostic\.enc/);
+  assert.doesNotMatch(build, /before\.lock|input-changes\.mjs|--original-lock/);
+  assert.match(build, /id: plan-diagnostic\s+if: always\(\)[\s\S]*prewarm-diagnostic\.enc[\s\S]*build-diagnostic\.enc/);
+  assert.match(build, /ci source plan --attribute ci\.builds --target-depth 2/);
+  assert.match(build, /ci source register --attribute ci\.builds --target-depth 2/);
   for (const file of ['gc-nix-cache.yml','report-nix-cache.yml']) {
     assert.match(read(file), /artifact-key: .*secrets.NIXCACHE_ARTIFACT_KEY/);
     assert.doesNotMatch(read(file), /packages\/container/);
@@ -232,13 +236,13 @@ test('只有本轮目标登记后才能启用 CI 后台上传，捕获时排空�
   const start = steps.find(s => s.includes('operation: preload'));
   const ready = steps.find(s => s.includes('operation: ready'));
   assert.doesNotMatch(job,/operation: drain/);
-  const register = steps.find(s => s.includes('build-systems.mjs" register'));
+  const register = steps.find(s => s.includes('nixcache ci source register'));
   const build = steps.find(s => s.includes('nixcache build --repo'));
   const capture = steps.find(s => s.includes('actions/capture@'));
   assert.ok(start && register && ready && build && capture);
   const sequence = [start, register, ready, build, capture].map(s => steps.indexOf(s));
   assert.deepEqual(sequence, [...sequence].sort((a,b) => a - b));
-  assert.match(register, /private-run\.sh" register .*node/);
+  assert.match(register, /nixcache ci source register/);
   assert.doesNotMatch(workflow.split("\n  validate-runtime:")[0] + job, /id-token:|metadata-url:|NIXCACHE_METADATA_URL|REUSE_MODE/);
   assert.match(job, /^      packages: write$/m);
   assert.match(start, /system: .*env.BUILD_SYSTEM/);
@@ -309,8 +313,8 @@ test('终态计时只监听原构建结束事件，包含报告失败，不等�
   assert.match(workflow,/workflow_run:\s+workflows: \[build-nix-cache\]\s+types: \[completed\]\s+branches: \[main\]/);
   assert.match(workflow,/workflow_run\.head_repository\.id == github\.event\.repository\.id/);
   assert.match(workflow,/workflow_run\.path == '\.github\/workflows\/build-nix-cache\.yml'/);
-  assert.match(workflow,/--paginate --slurp .*jobs\?filter=all/);
-  assert.match(workflow,/node nix-cache\/timing\.mjs completed/);
+  assert.match(workflow,/nixcache ci timing/);
+  assert.match(workflow,/completed --source-run/);
   assert.doesNotMatch(workflow,/conclusion ==|concurrency:|packages:|write|secrets\.|download-artifact|ref:|head_sha/);
 });
 
@@ -334,4 +338,17 @@ test('实际构建成功就单独交付本轮两份密文，后续捕获失败�
   assert.doesNotMatch(logs,/secrets\.|overwrite:/);
   assert.match(build,/steps\.build-log\.outcome == 'failure'[\s\S]*::warning::/);
   assert.match(build,/保存加密构建诊断\n +if: always\(\) && steps.required-diagnostic.outcome == 'skipped'/);
+});
+
+test('公共仓只选择策略与展示结果，操作、诊断和复核由发行工具执行',()=>{
+  for (const name of ['build-systems','verification']) {
+    const script=readFileSync(new URL('../'+name+'.mjs',import.meta.url),'utf8');
+    assert.doesNotMatch(script,/child_process|GH_TOKEN|ARTIFACT_KEY|SIGNING_KEY/);
+  }
+  const build=read('build-nix-cache.yml');
+  assert.match(build,/nixcache ci history[\s\S]*node nix-cache\/verification\.mjs/);
+  assert.match(build,/publication-retention-days: '30'/);
+  assert.match(read('repair-nix-cache.yml'),/nixcache ci review[\s\S]*nixcache-review-.*\.id .*attempt-.*run_attempt/);
+  assert.match(read('time-nix-cache.yml'),/nixcache ci timing[\s\S]*nixcache-elapsed-.*\.id .*attempt-.*run_attempt/);
+  assert.match(read('recover-nix-cache.yml'),/nixcache ci capacity[\s\S]*recover --source-run/);
 });

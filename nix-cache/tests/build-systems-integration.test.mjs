@@ -58,6 +58,7 @@ exec "$REAL_NIX" "$@"
         };
       in {
         configurationInstances.fixture.definition = { primaryUser.name = "private-user"; outputName = "same.host"; };
+        packages.${system}."flat.name" = item "flat";
         ci.builds = {
           ${system} = {
             nixos."same.host" = (item "cache-one") // { meta.outputsToInstall = [ "out" "dev" ]; };
@@ -77,18 +78,35 @@ exec "$REAL_NIX" "$@"
       'commit','--no-gpg-sign','--quiet','--allow-empty','-m','fixture']);
     run('git',['add','flake.nix','flake.lock']);
     commit();
-    script('build-systems', 'plan');
+    Object.assign(env, { GITHUB_RUN_ID:'921', GITHUB_RUN_ATTEMPT:'3', GITHUB_REPOSITORY:'fixture/ci' });
+    const common = () => ['--run-id','921','--run-attempt',env.GITHUB_RUN_ATTEMPT,'--run-repository','fixture/ci'];
+    const save = () => run('nixcache',['ci','source','save','--directory',env.RUNNER_TEMP,
+      '--repo','fixture/cache','--prewarm','false',...common()]);
+    const identity = () => run('nixcache',['ci','source','identity','--input-id-file',join(env.RUNNER_TEMP,'input-id'),...common()]);
+    const registerArgs = () => ['ci','source','register',...scope,'--attribute','ci.builds','--target-depth','2','--directory',env.RUNNER_TEMP,
+      '--input-id-file',join(env.RUNNER_TEMP,'input-id'),'--timing',join(env.RUNNER_TEMP,'registration.json'),...common()];
+    const counts = join(directory,'counts.json');
+    run('nixcache',['ci','source','plan','--attribute','ci.builds','--target-depth','2','--output',counts,...common()]);
+    script('build-systems', counts);
     const output = readFileSync(env.GITHUB_OUTPUT, 'utf8');
     assert.doesNotMatch(output, /same\.host|elsewhere|nixos|system-manager|home-manager/);
     assert.equal(JSON.parse(output.slice('targets='.length)).length, 2);
     // 从同一批配置登记可复核的选定输出。构建钩子运行在 daemon 身份下，
     // 只检查构建通知的公开结果，不给它额外的凭据或 Runner 环境。
-    Object.assign(env, { GITHUB_RUN_ID:'921', GITHUB_RUN_ATTEMPT:'3' });
-    script('lock-file','save','false');
+    save();
     assert.ok(!existsSync(join(directory,'flake.lock.enc')));
     const inputId = readFileSync(join(directory,'input-id'),'utf8');
-    const scope = ['--repo','fixture/cache','--system',system,'--observe','true'];
-    const log = script('build-systems', 'register',...scope);
+    const scope = ['--repo','fixture/cache','--system',system];
+    // 另一种调用方只提供一层包名，发现和登记不要求配置管理器。
+    const flat = join(directory, 'flat');
+    mkdirSync(flat);
+    const single = ['--attribute','packages','--target-depth','1'];
+    run('nixcache',['ci','source','plan',...single,'--output',join(flat,'counts'),...common()]);
+    assert.deepEqual(JSON.parse(readFileSync(join(flat,'counts'))), { [system]: 1 });
+    run('nixcache',['ci','source','register',...scope,...single,'--directory',flat,
+      '--input-id-file',join(directory,'input-id'),...common()]);
+    assert.equal(JSON.parse(readFileSync(join(flat,'build-targets.json'))).targets.length,1);
+    const log = run('nixcache',registerArgs());
     const registration = JSON.parse(readFileSync(join(directory,'registration.json')));
     const stages = ['startedAtMs', 'discoveryAtMs', 'discoveredAtMs', 'evaluatedAtMs', 'selectedAtMs', 'finishedAtMs'];
     const times = stages.map(stage => registration[stage]);
@@ -132,15 +150,15 @@ printf '%s\\n' "$OUT_PATHS" >> "${session}/notified"
     reject();
     scope[3]=system;
     writeFileSync(lock,emptyLock+'\n');
-    assert.throws(()=>script('build-systems','identity',...scope));
+    assert.throws(()=>identity());
     writeFileSync(lock,emptyLock);
     commit();
-    assert.throws(()=>script('build-systems','identity',...scope));
+    assert.throws(()=>identity());
     run('git',['checkout','--quiet','--detach','HEAD^']);
     writeFileSync(manifest, JSON.stringify({...registered, targets:registered.targets.slice(1)}));
     reject();
     writeFileSync(manifest, JSON.stringify(registered));
-    script('build-systems','identity',...scope);
+    identity();
     const unavailable = join(directory,'nix-store');
     writeFileSync(unavailable,'#!/bin/sh\nexit 90\n',{mode:0o755});
     const build=invoke();
@@ -173,7 +191,7 @@ printf '%s\\n' "$OUT_PATHS" >> "${session}/notified"
     assert.equal(roots.length, 2);
     assert.equal(new Set(roots).size, 2);
     // 较新的 Nix 仅在实际构建的结果中附带根派生时间。预演仍须选中相同的派生和输出。
-    assert.deepEqual(registered.targets, built.map(({startTime,stopTime,...target}) => target));
+    assert.deepEqual(registered.targets, built.map(({drvPath,outputs}) => ({drvPath,outputs})));
     const [one, two] = roots.map(path => readFileSync(path, 'utf8'));
     const dev = registered.targets.find(t=>t.outputs.dev).outputs.dev;
     assert.equal(readFileSync(dev,'utf8').trim(),'headers');
@@ -193,9 +211,9 @@ printf '%s\\n' "$OUT_PATHS" >> "${session}/notified"
     rmSync(buildFile);
     run('git',['add','flake.nix']);
     commit();
-    for (const name of ['input-id','build-targets.json','build-targets.sha256','reuse-evidence.json']) rmSync(join(directory,name));
-    script('lock-file','save','false');
-    script('build-systems','register',...scope);
+    for (const name of ['input-id','build-targets.json','build-targets.sha256','reuse-evidence.json','registration.json']) rmSync(join(directory,name));
+    save();
+    run('nixcache',registerArgs());
     const failed=invoke();
     assert.notEqual(failed.status,0);
     assert.doesNotMatch(failed.stderr,/nixcache-build-invoked|private-user/);
@@ -215,11 +233,9 @@ printf '%s\\n' "$OUT_PATHS" >> "${session}/notified"
     writeFileSync(join(cwd,'flake.nix'), original.replace('item "cache-two"','throw "bad target"'));
     run('git',['add','flake.nix']);
     commit();
-    script('lock-file','save','false');
+    save();
     env.GITHUB_RUN_ATTEMPT = '4';
-    const failedRegistration = spawnSync(process.execPath, [
-      fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'register',...scope,
-    ], {cwd,env,encoding:'utf8'});
+    const failedRegistration = spawnSync('nixcache', registerArgs(), {cwd,env,encoding:'utf8'});
     assert.notEqual(failedRegistration.status, 0);
     assert.equal(JSON.parse(readFileSync(join(broken,'registration.json'))).success, false);
     assert.ok(!existsSync(join(broken,'build-targets.json')));

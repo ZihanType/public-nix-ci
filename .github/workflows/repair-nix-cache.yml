@@ -28,7 +28,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: ZihanType/nixcache-oci/actions/install@v20.0.0
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.1
       - env:
           CACHE_TOKEN: ${{ github.token }}
         run: |
@@ -48,51 +48,28 @@ jobs:
     name: 核对修复来源及发行版本
     outputs:
       artifact: ${{ steps.evidence.outputs.artifact }}
-      compatible: ${{ steps.version.outputs.compatible }}
+      compatible: ${{ steps.evidence.outputs.compatible }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
     steps:
-      - name: 核对来源仓库、受信分支、原运行及尝试
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.1
+      - name: 核对来源仓库、原始附件及发行版本
         if: github.event.workflow_run.conclusion == 'failure'
         id: evidence
         env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
+          CACHE_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
-          set -euo pipefail
-          jq -e --arg id "$GITHUB_REPOSITORY_ID" '
-            .action == "completed" and (.workflow_run |
-            (.repository.id | tostring) == $id and (.head_repository.id | tostring) == $id and
-            .path == ".github/workflows/build-nix-cache.yml" and .head_branch == "main" and
-            (.head_sha | test("^[0-9a-f]{40}$")) and
-            .conclusion == "failure" and (.event == "schedule" or .event == "workflow_dispatch" or .event == "repository_dispatch") and
-            (.id | tostring | test("^[1-9][0-9]*$")) and (.run_attempt | tostring | test("^[1-9][0-9]*$")))' "$GITHUB_EVENT_PATH" >/dev/null
-          run=$(jq -r '.workflow_run.id' "$GITHUB_EVENT_PATH")
-          attempt=$(jq -r '.workflow_run.run_attempt' "$GITHUB_EVENT_PATH")
-          name="nixcache-repair-attempt-$attempt"
-          list=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$name")
-          if jq -e '.total_count == 0 and .artifacts == []' <<<"$list" >/dev/null; then exit 0; fi
-          artifact=$(jq -er --arg name "$name" --slurpfile event "$GITHUB_EVENT_PATH" '
-            $event[0].workflow_run as $run |
-            select(.total_count == 1 and (.artifacts | length) == 1) | .artifacts[0] |
-            select(.name == $name and .expired == false and .size_in_bytes > 0 and
-              .workflow_run.id == $run.id and .workflow_run.head_sha == $run.head_sha and
-              .workflow_run.repository_id == $run.repository.id and .workflow_run.head_branch == "main" and
-              .workflow_run.head_repository_id == $run.head_repository.id) |
-            .id | tostring | select(test("^[1-9][0-9]*$"))' <<<"$list")
-          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - id: version
-        if: steps.evidence.outputs.artifact != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_REVISION: ${{ github.event.workflow_run.head_sha }}
-        run: node nix-cache/reverify.mjs repair
+          export -n CACHE_TOKEN
+          nixcache ci origin --source-run "$SOURCE_RUN" --source-attempt "$SOURCE_ATTEMPT" \
+            --workflow build-nix-cache.yml --branch main \
+            --tool-repository ZihanType/nixcache-oci --verify-job verify-publication \
+            --event schedule,workflow_dispatch,repository_dispatch \
+            --run-repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --result-file "$GITHUB_OUTPUT" --github-token-stdin <<<"${CACHE_TOKEN:?}"
 
   repair:
     concurrency:
@@ -107,7 +84,7 @@ jobs:
       actions: read
       packages: write
     steps:
-      - uses: ZihanType/nixcache-oci/actions/install@v20.0.0
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.1
       - if: needs.origin.outputs.compatible == 'true'
         uses: actions/download-artifact@v8
         with:
@@ -156,11 +133,7 @@ jobs:
       actions: read
       packages: read
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: ZihanType/nixcache-oci/actions/install@v20.0.0
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.1
       - name: 读取原快照的复验窗口
         env:
           ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
@@ -173,8 +146,14 @@ jobs:
             --diagnostic-key-file /dev/fd/9 9<<<"${ARTIFACT_KEY:?}" --github-token-stdin <<<"${CACHE_TOKEN:?}" > "$RUNNER_TEMP/candidates"
       - id: select
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: node nix-cache/reverify.mjs select
+          CACHE_TOKEN: ${{ github.token }}
+        run: |
+          export -n CACHE_TOKEN
+          nixcache ci recheck select --input "$RUNNER_TEMP/candidates" --workflow build-nix-cache.yml --branch main \
+            --tool-repository ZihanType/nixcache-oci --verify-job verify-publication \
+            --event schedule,workflow_dispatch,repository_dispatch \
+            --run-repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --result-file "$GITHUB_OUTPUT" --github-token-stdin <<<"${CACHE_TOKEN:?}"
       - name: 上传附带的加密诊断
         id: diagnostic
         if: always()
@@ -208,7 +187,7 @@ jobs:
       actions: read
       packages: write
     steps:
-      - uses: ZihanType/nixcache-oci/actions/install@v20.0.0
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.1
       - id: claim
         env:
           ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
@@ -249,15 +228,19 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.1
       - id: preflight
         env:
-          GH_TOKEN: ${{ github.token }}
+          CACHE_TOKEN: ${{ github.token }}
           PLANS: ${{ needs.claim.outputs.plans }}
-        run: node nix-cache/reverify.mjs preflight
+        run: |
+          export -n CACHE_TOKEN
+          printf '%s' "$PLANS" > "$RUNNER_TEMP/selected"
+          nixcache ci recheck preflight --input "$RUNNER_TEMP/selected" --workflow build-nix-cache.yml --branch main \
+            --tool-repository ZihanType/nixcache-oci --verify-job verify-publication \
+            --event schedule,workflow_dispatch,repository_dispatch \
+            --run-repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --result-file "$GITHUB_OUTPUT" --github-token-stdin <<<"${CACHE_TOKEN:?}"
 
   dispatch:
     needs: preflight
@@ -270,7 +253,7 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: ZihanType/nixcache-oci/actions/install@v20.0.0
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.1
       - name: 按领取结果派发复验
         env:
           PLANS: ${{ needs.preflight.outputs.plans }}
@@ -280,3 +263,27 @@ jobs:
           printf '%s' "$PLANS" > "$RUNNER_TEMP/selected"
           nixcache rerun-jobs --plans-file "$RUNNER_TEMP/selected" --run-repository "$GITHUB_REPOSITORY" \
             --github-token-stdin <<<"${CACHE_TOKEN:?}"
+
+  review:
+    name: 独立交付本次复核结果
+    needs: [origin, repair, select, claim, preflight, dispatch]
+    if: always() && github.event_name == 'workflow_run' && needs.origin.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.1
+      - env:
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RESULTS: ${{ join(needs.*.result, ',') }}
+        run: |
+          nixcache ci review --source-run "$SOURCE_RUN" --source-attempt "$SOURCE_ATTEMPT" \
+            --run-repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --results "$RESULTS" --output "$RUNNER_TEMP/review.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-review-${{ github.event.workflow_run.id }}-attempt-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/review.json
+          retention-days: 30
+          if-no-files-found: error

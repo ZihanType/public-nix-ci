@@ -1,6 +1,6 @@
 # 私有 Nix 二进制缓存
 
-为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。所有平台共用一个 GHCR 生产索引。本仓库的工作流和原生工具统一固定到 [nixcache-oci v20.0.0](https://github.com/ZihanType/nixcache-oci/releases/tag/v20.0.0)。[升级切换](#升级切换)保留路径受控清单和归档。
+为私有 `ZihanType/nix-configs` 提供按系统平台并行构建、可信缓存发布和受控读取。所有平台共用一个 GHCR 生产索引。本仓库的工作流和原生工具统一固定到 [nixcache-oci v20.0.1](https://github.com/ZihanType/nixcache-oci/releases/tag/v20.0.1)。[升级切换](#升级切换)保留路径受控清单和归档。
 
 ## 长期需求与验收条件
 
@@ -41,7 +41,7 @@
 
 打开 [build-nix-cache](https://github.com/ZihanType/public-nix-ci/actions/workflows/build-nix-cache.yml) 的运行页面。直接展开任务步骤，运行中就能查看。
 
-- 在「检查缓存边界并发现构建平台」展开「预热时更新锁文件并列出输入变化」。仅预热运行此步骤。搜索 `[预热]` 查看新增、更新和移除输入的数量。要在本机单独更新，可在私有配置仓库执行 `nix flake update --flake "path:." nixpkgs`，将最后一个参数换成要更新的输入名。命令会取执行时的最新版本。
+- 在「检查缓存边界并发现构建平台」展开「预热时更新锁文件并列出输入变化」。仅预热运行此步骤。搜索 `[预热]` 查看新增、更新和移除输入的数量。原生工具按可达输入路径比较锁定来源，忽略节点重编号和 follows 引用。比较失败会告警并在 `diagnostic-plan-attempt-<尝试号>` 内保留加密原因，仍继续核实构建输入。要在本机单独更新，可在私有配置仓库执行 `nix flake update --flake "path:." nixpkgs`，将最后一个参数换成要更新的输入名。命令会取执行时的最新版本。
 - 打开各平台 Build 任务中的构建步骤，查看正式构建的计划总数和预计下载体积。计划不含之后单独生成的探针，实际重试或回退可能改变工作量。
 
 计划来自同一次 `nix build` 的日志。登记完成后按原有派生和输出选择器构建，跳过账户名求值。仅公开汇总数据，完整 Store 路径、账户、实例、修订及包名不展示。
@@ -103,7 +103,7 @@ nixcache artifact decrypt --input-dir "$work/logs" --output-dir "$work/clear" --
 3. 每个平台检出固定提交并验证锁文件摘要。`actions/proxy` 的 `preload` 先启动代理，确认私有包和匿名访问拒绝，同时由 `register` 求值并原子交付全部目标及摘要。`ready` 等待代理核对登记图和索引新鲜度后，再把回环地址与钩子交给 Nix。同一平台的全部配置按登记的派生和输出共用一次 `nix build --keep-going` 和本机 Store。构建任务只需包写入权限，无需 OIDC。签名私钥和包令牌只交给代理。
 4. [构建后钩子](docs/adr/0024-publish-once-with-path-manifests.md)只通知本机代理。代理核对派生和实际输出后分队列核实归档与清单。官方证明须通过固定公钥验签并匹配完整原始内容，才能免传。构建结束调用一次 `capture` 排空通知，按目标补漏并生成加密回执，然后调用 `stop`。构建失败但回执完整时，可发布已核实的部分成果，同时保留失败结论。
 5. 其他客户端在汇总提交前仍读取上一版。提交前取消不发布、不续期。没有回执的平台不能仅凭已上传的归档参加本轮发布。
-6. [核对实际平台作业](publication.mjs)和来源尝试后，单个发布任务调用 `actions/finish`。它在提交前保存加密计划，一次替换生产索引与账本的共同入口，回读核实后交付包含冻结验收快照的加密发布记录。没有有效回执、同路径原始内容或引用冲突时都不发布、不续期。构建流程不执行 GC 或全量存储扫描。
+6. 用 `nixcache ci outcome` 核对本平台的构建、捕获和诊断交付，部分回执交付后仍保留失败。用 `nixcache ci select` 核对实际平台作业和来源尝试后，单个发布任务调用 `actions/finish`。它在提交前保存加密计划，一次替换生产索引与账本的共同入口，回读核实后交付包含冻结验收快照的加密发布记录。没有有效回执、同路径原始内容或引用冲突时都不发布、不续期。构建流程不执行 GC 或全量存储扫描。
 7. 统一发布后，`report-uploads` 与 `verify-publication` 并行执行。报告按同一份发布记录和原尝试的加密观测样本核对复用率，并汇总各次尝试的实际发送量、重复字节和索引开销。构建或发布失败时仍可生成报告。
 8. 独立只读任务按原始快照和冻结级别核对私有归档、内容和签名。仅冻结时已核实官方签名的外部路径可以回源，不能改换私有路径的来源。
 
@@ -131,11 +131,11 @@ nixcache artifact decrypt --input-dir "$work/logs" --output-dir "$work/clear" --
 
 每次受信构建成功或失败后，只读作业使用默认分支的策略代码，从原运行和附件中选择候选。修复与领取分别进入同一互斥队列，写作业直接用固定版本的工具复核原验收尝试、加密诊断、快照原件和已恢复的归档身份。只有领取成功时才将一次调度记入 GHCR 账本，不改变原冻结时间和路径保留期限。材料丢失、首次冻结后达到复验期限（最多 24 小时，且不超过所用回执的有效期）或压缩身份变化时须重新构建。
 
-同一快照只能领取一次。`reverify.mjs` 只根据受信运行的历史选择参数。`snapshot claim-retries` 核对原始附件并领取，`rerun-jobs` 在派发前再次核对作业编号与原尝试。查询失败会报告未发出，提交请求后失去响应会报告结果未知，两者都保留失败状态。同批其他已独立核实的作业仍可继续，只传递当前尝试已通过核对的计划。调度作业仅用 `actions: write` 和源码读取权限，再次检查原运行、尝试、失败作业和窗口，单独重跑「按原始快照验收缓存」。调度中断、响应不明或复验再次失败都不会自动重发。查看原运行各次尝试的日志和摘要即可分别核对首次故障和只读复验结论。原构建和发布故障仍有效。下游汇总按尝试保留，复验不会启动构建调度恢复，也不会重新登记、发布或续期。
+同一快照只能领取一次。`nixcache ci origin` 与 `nixcache ci recheck` 核对受信运行、实际作业、原附件和原提交固定的工具版本。`snapshot claim-retries` 核对原始附件并领取，`rerun-jobs` 在派发前再次核对作业编号与原尝试。查询失败会报告未发出，提交请求后失去响应会报告结果未知，两者都保留失败状态。同批其他已独立核实的作业仍可继续，只传递当前尝试已通过核对的计划。调度作业仅用 `actions: write` 和源码读取权限，再次检查原运行、尝试、失败作业和窗口，单独重跑「按原始快照验收缓存」。调度中断、响应不明或复验再次失败都不会自动重发。查看原运行各次尝试的日志和摘要即可分别核对首次故障和只读复验结论。原构建和发布故障仍有效。下游汇总按尝试保留，复验不会启动构建调度恢复，也不会重新登记、发布或续期。
 
 ### 选择缓存验收级别
 
-手动构建时，`prewarm` 只决定是否临时更新依赖。`verification` 默认选 `auto`，也可指定 `full` 强制完整验收。日常私有派发使用自动模式。上线验收阶段强制完整验收。工作流在首次冻结前核对 [GitHub Actions 记录](./docs/adr/0018-tier-cache-verification.md)，只读重跑沿用原快照和原级别。
+手动构建时，`prewarm` 只决定是否临时更新依赖。`verification` 默认选 `auto`，也可指定 `full` 强制完整验收。日常私有派发使用自动模式。上线验收阶段强制完整验收。工作流在首次冻结前用 `nixcache ci history` 查询近 72 小时的完整验收事实，由 `verification.mjs` 按北京时间选择级别。详见[GitHub Actions 记录](./docs/adr/0018-tier-cache-verification.md)，只读重跑沿用原快照和原级别。
 
 - **增量验收**适用于常规构建和当天已通过定时完整验收的后续预热。核对捕获集合的签名、引用和隔离状态，只逐路径回读本轮变化及独立探针的清单，按摘要核查压缩正文存在性与大小。各平台探针从空缓存下载并验签，进入任一参与平台运行时闭包的变化归档按摘要去重下载并流式校验。变化包括复用已有正文的新路径、直接修复、重压缩及清单变化。纯续期或间接解除隔离不计入。同一归档对应不同路径时分别验签。
 - **完整验收**检查本轮捕获的全部私有路径清单与正文的存在性和大小，再从空缓存恢复所有成功系统根产物的运行时闭包。首次启用、初始化或重建后持续执行完整验收直至通过。历史查询异常时也执行完整验收。两级均不批量下载纯构建依赖。工作流以作业键 `verify-publication` 定位验收，只认可作业成功且同次尝试存在有效的 `nixcache-verified-full-attempt-<尝试号>` 附件的记录。切换前记录和部分发布均不能抵扣首次或每日完整验收。
@@ -181,7 +181,7 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 
 增量验收跳过磁盘清理。完整验收只在预计空间不足时清理一次性托管 Runner 的预装工具。验证文件缓存使用 zstd，各平台顺序验收并及时释放数据。个人设备的首次切换验证另行从空缓存下载双平台探针。
 
-个人设备的独立只读凭据、回环认证和分段下载见[本地代理说明](https://github.com/ZihanType/nixcache-oci/blob/v20.0.0/docs/operations.md#个人设备)。构建任务使用工作流凭据，默认关闭分段。客户端的分段、重试和本地进度不会传入 CI 报告。
+个人设备的独立只读凭据、回环认证和分段下载见[本地代理说明](https://github.com/ZihanType/nixcache-oci/blob/v20.0.1/docs/operations.md#个人设备)。构建任务使用工作流凭据，默认关闭分段。客户端的分段、重试和本地进度不会传入 CI 报告。
 
 ## CI 缓存优先级与测速
 
@@ -200,7 +200,7 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 
 [构建工作流](../.github/workflows/build-nix-cache.yml)向 `capture` 传入仓库、平台、附件密钥、输入标识文件和 `build-json`。后者记录本次 `nix build --json` 的全部选定输出，构建失败时改用带 `failedBuild` 的报告。工具按路径去重，核对运行时闭包及已实现的构建依赖。
 
-上传代理只向 `https://cache.nixos.org/<路径哈希>.narinfo` 匿名查询[官方签名](https://github.com/ZihanType/nixcache-oci/blob/v20.0.0/docs/operations.md#官方缓存查询)。每次请求最多 5 秒，没有关闭该查询的开关。
+上传代理只向 `https://cache.nixos.org/<路径哈希>.narinfo` 匿名查询[官方签名](https://github.com/ZihanType/nixcache-oci/blob/v20.0.1/docs/operations.md#官方缓存查询)。每次请求最多 5 秒，没有关闭该查询的开关。
 
 - 构建前已获授权的图内路径未命中私有缓存且仅有第三方签名时，可以查询官方缓存。超时、查询失败或签名无效时，代理可按已核实的归属私有上传。
 - 构建前，代理将已选派生声明的其余输出记为候选，仅限登记时已知完整路径的输出，不主动构建。收尾时须核实同一派生中已实现的选定输出直接或间接引用了该候选，且候选已在本机实现、完整路径与登记值精确匹配。
@@ -208,7 +208,7 @@ GHCR 命名空间固定为 `zihantype/public-nix-ci-private`，工具在其下�
 - 仍缺证时，即使依赖没有签名，也先按哈希补查。若本机有同名官方签名却无法通过验签，同派生候选直接拒发回执，不再查询，图外依赖仍可补查。若补查超时、响应无效或返回的官方签名未通过验签，两类路径均拒发平台回执。
 - 只有官方明确返回 HTTP 404，代理才可为核实过的同派生候选签名并补传到私有缓存。其他图外依赖一律禁止私有签名或上传，收到 404 时拒发整个平台的回执。
 
-已验签的同哈希路径全名、NAR 散列、未压缩大小或引用集合与本机冲突时，同样拒发平台回执。独立产物继续补漏，整轮仍失败。逐项失败路径和原因只在[加密诊断](https://github.com/ZihanType/nixcache-oci/blob/v20.0.0/docs/operations.md#加密附件)中交付。
+已验签的同哈希路径全名、NAR 散列、未压缩大小或引用集合与本机冲突时，同样拒发平台回执。独立产物继续补漏，整轮仍失败。逐项失败路径和原因只在[加密诊断](https://github.com/ZihanType/nixcache-oci/blob/v20.0.1/docs/operations.md#加密附件)中交付。
 
 除输入变化和构建计划外，捕获阶段仅显示筛选后的计数、请求与耗时。免上传的路径仍在捕获集合内，官方签名保存在回执中供发布时离线复核。已有私有副本继续复用和续期。
 
@@ -340,7 +340,7 @@ GHCR 的容器存储和带宽[目前免费](https://docs.github.com/en/billing/c
 | 配置 | 来源 | 用途 |
 | --- | --- | --- |
 | `NIXCACHE_GHCR_ROLLOUT` | 可选仓库变量 | 未设置或 `enabled` 开启日常调度。`acceptance` 允许非预热的手动与私有构建并强制完整验收，允许手动维护、修复与恢复，禁止定时、预热和 GC。其他值关闭上述入口 |
-| `NIXCACHE_SOURCE_REFS` | 可选 GitHub Secret | 私有分支完整引用的 JSON 数组。本项目未设置，等价于 `[]`，允许所有分支 |
+| `NIXCACHE_SOURCE_REFS` | 可选 GitHub Secret | 私有分支完整引用的 JSON 数组。本项目未设置，等价于 `[]`，允许所有分支。显式空白无效 |
 | `PRIVATE_REPO_ACCESS_TOKEN` | GitHub Secret | 检出私有系统配置仓库 |
 | `NIXCACHE_ARTIFACT_KEY` | GitHub Secret | 用于输入标识、回执、报告及诊断的独立密钥，由 `nixcache artifact init-key` 设置 |
 | `NIXCACHE_LOCK_KEY` | GitHub Secret | 预热锁文件的 AES-256-GCM 专用密钥，32 个随机字节的小写十六进制编码。轮换前先等待旧运行结束 |
@@ -363,7 +363,7 @@ macOS 系统构建固定使用 `macos-26`，目标为 `aarch64-darwin`。Runner 
 
 ## 构建通知接入
 
-使用支持[构建通知](docs/adr/0024-publish-once-with-path-manifests.md)的工具发行版时，在恢复本轮输入并安装 Nix 后通过 `private-run.sh` 运行 `node build-systems.mjs register`。该命令只枚举本平台的实例名，统一由 Nix 在一次离线预演中求值派生及其选定输出。任一选定配置求值失败时停止登记。清单 `$RUNNER_TEMP/build-targets.json` 包含选定输出、派生路径、缓存仓库、平台、输入和运行尝试。清单及其摘要 `build-targets.sha256` 只保存在 Runner 私有目录。
+使用支持[构建通知](docs/adr/0024-publish-once-with-path-manifests.md)的工具发行版时，在恢复本轮输入并安装 Nix 后运行 `nixcache ci source register --attribute ci.builds --target-depth 2` 并传入本轮输入和平台。发现和登记都显式指定平台下两层属性，分别对应配置管理器和实例名。该命令只枚举本平台的实例名，统一由 Nix 在一次离线预演中求值派生及其选定输出。任一选定配置求值失败时停止登记。清单 `$RUNNER_TEMP/build-targets.json` 包含选定输出、派生路径、缓存仓库、平台、输入和运行尝试。清单及其摘要 `build-targets.sha256` 只保存在 Runner 私有目录。
 
 启动代理时给 `actions/proxy` 传入清单作为 `build-targets`，另传 `$RUNNER_TEMP/input-id` 作为 `input-id-file`。预加载步骤通过 `build-targets-sha256-file` 传递摘要文件路径。代理核对清单摘要、登记上下文和本机派生图后，`ready` 步骤用 `build-session` 和 `port` 输出交付构建会话目录及代理端口。构建和捕获步骤使用同一会话。构建步骤再次核对本机提交、锁文件、登记上下文和清单摘要，然后以清单中明确选定的派生和输出启动一次实际构建。多个配置共享本机依赖，构建失败时继续使用同一份目标图。
 
@@ -371,7 +371,7 @@ macOS 系统构建固定使用 `macos-26`，目标为 `aarch64-darwin`。Runner 
 
 `nixcache-timing-attempt-*` 记录当前报告的采样时点。`roundMs` 取本次尝试从汇总回执到发布提交回读的毫秒数。验收阶段由独立作业交付。每个平台的收尾计时从 Nix 退出到加密回执交付完成。合并分析时先核对尝试号和验收级别，缺失或沿用的旧数据标为未知。
 
-报告采样从第一个实际作业开始计时。每个平台的排队耗时取作业创建到 Runner 开始的差，可能与另一平台执行重叠，不能逐项相加。计量失败只告警。整轮最终用时由原构建结束后启动的只读工作流核实。
+报告采样从原运行创建时计时，另外列出第一个实际作业开始前的排队用时。每个平台的排队耗时取作业创建到 Runner 开始的差，可能与另一平台执行重叠，不能逐项相加。计量失败只告警。整轮最终用时由原构建结束后启动的只读工作流核实。
 
 ## 验证与文档
 
@@ -405,6 +405,23 @@ macOS 系统构建固定使用 `macos-26`，目标为 `aarch64-darwin`。Runner 
 
 - [fork v2.0.0 正式发行门禁](https://github.com/ZihanType/nixcache-oci/actions/runs/47752405994)：三个平台工具、Worker、Rust、Clippy、Wasm/Loom、Nix/VM 和真实 GHCR 生命周期验证通过。安装器仅直接下载和校验发行二进制，删除源码安装入口及 `source` 输入；各平台 14 项安装回归和真实执行验收通过。七份发行资产的服务端 SHA-256 与完整清单一致，源码为 `284c53d`。
 - [v2.0.0 生产构建验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47753578618)：65 项消费者回归、双平台构建与上传、生产索引发布和上传报告全部通过。三处工具安装均直接下载并校验源码 `284c53d` 的发行二进制，无 Nix 求值或安装包装；本次 macOS、Linux 和发布任务的安装耗时分别为 2.236、2.342 和 1.848 秒。[Worker 打包验收](https://github.com/ZihanType/public-nix-ci/actions/runs/47753582704)也已通过。
+
+## 本机核查升级
+
+等原运行、[后续复核](../.github/workflows/repair-nix-cache.yml)与[终态计时](../.github/workflows/time-nix-cache.yml)分别结束后，在本机执行核查。先将 `run` 和 `attempt` 设为原运行编号和尝试号，`public_key` 使用独立核对的缓存公钥。`token_file` 和 `artifact_key_file` 分别指向仅本人可读的 GitHub 只读令牌文件及附件密钥文件。以下示例核对同次尝试新构建两个平台、发布并通过完整验收的运行。
+
+```fish
+nixcache ci upgrade --run-repository ZihanType/public-nix-ci --run-id "$run" --run-attempt "$attempt" \
+    --repo zihantype/public-nix-ci-private --public-key "$public_key" \
+    --github-token-file "$token_file" --artifact-key-file "$artifact_key_file" \
+    --workflow build-nix-cache.yml --branch main --event schedule,workflow_dispatch,repository_dispatch \
+    --expect-systems aarch64-darwin,x86_64-linux --build-prefix Build \
+    --publish-job 核对平台回执并统一发布 --verify-job verify-publication --report-job 本次构建实际上传量 \
+    --review-workflow repair-nix-cache.yml --timing-workflow time-nix-cache.yml \
+    --checks build,publication,full-verification,steps,annotations,uploads,observation,stages,timing,review,diagnostics
+```
+
+结果按项给出 `passed`、`failed` 或 `insufficient`。同一项的 `issues` 分别列出平台、作业编号、步骤序号或注解数量，未公开注解和诊断正文。核查覆盖原运行截至所选尝试的故障。需要核查特定故障时可重复指定 `--required-diagnostic` 和原附件名。通用控制命令的诊断不能代替必需的平台诊断。复核和计时分别通过原运行编号和尝试号查找唯一附件，再核对仓库、来源工作流、交付身份、正文、实际作业、步骤和注解。报告采样按 `sampledAtMs` 复算并与报告作业的执行区间交叉核对。缺失、过期、重复和身份冲突都不能通过，标题和完成先后不作为依据。原运行不等待后续工作流。核查只读，未完成时不改变已生效的发布、缓存验收或调度。
 
 ## 构建调度恢复
 

@@ -13,7 +13,7 @@ test('同一互斥组内只用单台 Linux 手动重建，无旧索引、私有�
   assert.match(recovery, /^concurrency:\n  group: nixcache-operations\n  queue: max\n  cancel-in-progress: false$/m);
   assert.deepEqual(recovery.match(/runs-on:.+/g), ['runs-on: ubuntu-latest']);
   assert.match(recovery, /permissions:\n      contents: read\n      packages: write/);
-  assert.match(recovery, /uses: ZihanType\/nixcache-oci\/actions\/install@v20\.0\.0\s+[\s\S]*CACHE_TOKEN: \$\{\{ github.token \}\}[\s\S]*nixcache rebuild-index --repo "\$CACHE_REPO" --public-key "\$CACHE_PUBLIC_KEY"[\s\S]*--github-token-stdin/);
+  assert.match(recovery, /uses: ZihanType\/nixcache-oci\/actions\/install@v20\.0\.1\s+[\s\S]*CACHE_TOKEN: \$\{\{ github.token \}\}[\s\S]*nixcache rebuild-index --repo "\$CACHE_REPO" --public-key "\$CACHE_PUBLIC_KEY"[\s\S]*--github-token-stdin/);
   assert.doesNotMatch(recovery, /matrix:|secrets\.|checkout@|install-nix|build-cache|artifact@|id-token:|actions:|NIX_SIGNING|D1|worker|metadata-url|continue-on-error/);
   for (const key of ['CACHE_REPO','CACHE_PUBLIC_KEY']) {
     const expected = read('build').split('\n').find(line => line.startsWith('  ' + key + ': '));
@@ -24,7 +24,11 @@ test('同一互斥组内只用单台 Linux 手动重建，无旧索引、私有�
 test('构建在检出私有输入和派发平台之前只读检查重建是否仍在暂停', () => {
   const validate = read('build').split('\n  validate-runtime:')[1].split('\n  build-cache:')[0];
   assert.match(validate, /packages: read[\s\S]+actions\/install@[\s\S]+CACHE_TOKEN: \$\{\{ github.token \}\}[\s\S]*nixcache check-scheduling --repo "\$CACHE_REPO" --github-token-stdin[\s\S]+PRIVATE_REPO_ACCESS_TOKEN/);
-  assert.doesNotMatch(validate, /packages: write|continue-on-error/);
+  assert.doesNotMatch(validate, /packages: write/);
+  const optional = validate.split(/^      - /m).filter(step=>step.includes('continue-on-error:'));
+  assert.equal(optional.length,1);
+  assert.match(optional[0],/if: always\(\)[\s\S]*uses: actions\/upload-artifact@[\s\S]*build-diagnostic\.enc/);
+  assert.ok(validate.indexOf('nixcache check-scheduling') < validate.indexOf('nixcache ci source checkout'));
 });
 
 test('升级时先验证现有元数据，仅在 Darwin 平台作业运行发行件检查', () => {

@@ -27,12 +27,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          NIXCACHE_GHCR_ROLLOUT: ${{ vars.NIXCACHE_GHCR_ROLLOUT || 'enabled' }}
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.1
+      - name: 延迟后重新核实原运行、调度限制和容量注解
+        if: inputs.attempt == '1' || inputs.attempt == '2'
+        env:
+          CACHE_TOKEN: ${{ github.token }}
+          ROLLOUT: ${{ vars.NIXCACHE_GHCR_ROLLOUT || 'enabled' }}
           BUILD_RUN: ${{ inputs.run }}
           BUILD_ATTEMPT: ${{ inputs.attempt }}
-        run: node nix-cache/recovery.mjs recover
+        run: |
+          export -n CACHE_TOKEN
+          # 重试间隔和接受的事件属于仓库调度策略。
+          if [[ "$BUILD_ATTEMPT" == 1 ]]; then sleep 60; else sleep 300; fi
+          events=workflow_dispatch,repository_dispatch,schedule
+          policy=()
+          if [[ "$ROLLOUT" == acceptance ]]; then
+            events=workflow_dispatch,repository_dispatch
+            policy=(--fixed-only --inputs-job 检查缓存边界并发现构建平台)
+          fi
+          nixcache ci capacity --workflow build-nix-cache.yml --branch main --build-prefix Build \
+            --publish-job 核对平台回执并统一发布 --planning-job 评估构建调度恢复 \
+            --run-repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --github-token-stdin --event "$events" recover --source-run "$BUILD_RUN" --source-attempt "$BUILD_ATTEMPT" \
+            "${policy[@]}" <<<"${CACHE_TOKEN:?}"
