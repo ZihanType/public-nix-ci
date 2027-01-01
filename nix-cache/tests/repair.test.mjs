@@ -8,14 +8,16 @@ import { invalidArtifacts, invalidRuns } from './repair-cases.mjs';
 
 const workflow = name => readFileSync(new URL('../../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
 
-test('修复和领取共用 GHCR 写作业，手动复核不需要原快照或私钥', () => {
+test('修复和领取分别串行写入 GHCR，手动复核不需要原快照或私钥', () => {
   const source = workflow('repair-nix-cache');
-  for (const stage of ['repair','repair-recovered']) {
+  for (const stage of ['repair','repair-recovered','claim']) {
     const job = source.split('\n  '+stage+':\n')[1]?.split(/\n  [\w-]+:\n/)[0];
     assert.ok(job,stage);
-    assert.match(job,/uses: ZihanType\/nixcache-oci\/actions\/install@v19\.0\.1/);
+    assert.match(job,/uses: ZihanType\/nixcache-oci\/actions\/install@v20\.0\.0/);
     assert.doesNotMatch(job,/id-token|actions\/cost|METADATA_URL|NIXCACHE_OPERATIONS|actions: write/);
     assert.match(job,/packages: write/);
+    assert.match(job,/group: nixcache-operations/);
+    assert.doesNotMatch(job,/checkout@|node nix-cache/);
     if (stage === 'repair-recovered') {
       assert.match(job,/github.event_name == 'workflow_dispatch' && github.ref == 'refs\/heads\/main'/);
       assert.match(job,/group: nixcache-operations/);
@@ -33,18 +35,30 @@ test('只有独立修复工作流在原构建结束后排队复核，验收不�
   }
   assert.match(repair,/^  repair:\n    concurrency:\n      group: nixcache-operations\n      queue: max\n      cancel-in-progress: false/m);
   assert.doesNotMatch(repair,/^concurrency:/m);
-  assert.match(repair, /node nix-cache\/reverify.mjs claim/);
+  assert.match(repair, /node nix-cache\/reverify.mjs select/);
+  assert.match(repair,/nixcache snapshot claim-retries/);
   assert.match(repair, /ref: \$\{\{ github.sha \}\}/);
-  assert.match(dispatch, /needs: repair/);
-  assert.match(dispatch, /needs.repair.outputs.attempt == github.run_attempt/);
+  for (const stage of ['origin','select','preflight']) {
+    const job=repair.split('\n  '+stage+':\n')[1].split(/\n  [\w-]+:\n/)[0];
+    assert.doesNotMatch(job,/actions: write|packages: write/);
+    assert.match(job,/node nix-cache\/reverify.mjs/);
+  }
+  for (const stage of ['select','claim','preflight']) {
+    assert.ok((repair+dispatch).includes('!cancelled() && needs.'+stage+'.outputs.attempt == github.run_attempt'));
+    assert.ok((repair+dispatch).includes("needs."+stage+".outputs.plans != '[]'"));
+  }
+  assert.match(dispatch, /needs: preflight/);
+  assert.match(dispatch, /needs.preflight.outputs.attempt == github.run_attempt/);
   assert.match(dispatch, /actions: write/);
-  assert.match(dispatch, /node nix-cache\/reverify.mjs dispatch/);
-  assert.doesNotMatch(dispatch, /id-token:|packages:|secrets\.|nixcache-oci/);
+  assert.match(repair, /node nix-cache\/reverify.mjs preflight/);
+  assert.doesNotMatch(dispatch,/checkout@|node nix-cache/);
+  assert.match(dispatch,/nixcache rerun-jobs/);
+  assert.doesNotMatch(dispatch, /id-token:|packages:|secrets\.|artifact-key|snapshot claim-retries/);
   assert.match(repair, /workflow_run:\n    workflows: \[build-nix-cache\]\n    types: \[completed\]\n    branches: \[main\]/);
   assert.doesNotMatch(repair, /id-token:|NIXCACHE_METADATA_URL/);
-  assert.match(repair, /uses: ZihanType\/nixcache-oci\/actions\/install@v19\.0\.1/);
+  assert.match(repair, /uses: ZihanType\/nixcache-oci\/actions\/install@v20\.0\.0/);
   assert.match(repair, /node nix-cache\/reverify.mjs repair/);
-  assert.match(repair, /continue-on-error: true[\s\S]*repair-diagnostics\/\*\.enc[\s\S]*retention-days: 7/);
+  assert.match(repair, /continue-on-error: true[\s\S]*repair\.enc[\s\S]*retention-days: 7/);
   assert.match(repair, /steps.diagnostic.outcome == 'failure'/);
   assert.match(repair, /packages: write/);
   assert.doesNotMatch(repair, /SIGNING_KEY|CLOUDFLARE|actions: write/);

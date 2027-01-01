@@ -1,7 +1,8 @@
 // 只允许在受信构建的原尝试中单独重跑验收。修复作业无 Actions 写权限，调度作业没有附件密钥、包权限或 OIDC。
+import { verificationJob } from './job-key.mjs';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const env = process.env;
 const base = 'repos/' + env.GITHUB_REPOSITORY + '/actions/';
@@ -9,62 +10,32 @@ const id = value => Number.isSafeInteger(value) && value > 0;
 const identifier = value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value) && id(Number(value));
 const summary = message => appendFileSync(env.GITHUB_STEP_SUMMARY,message+'\n');
 // 只读重试窗口从 原发布计划首次冻结的 UTC 秒开始。调度前和验收时分别复核。
-function valid({run,attempt,round,frozenAt}) {
+function valid({run,attempt,round,frozenAt,expiresAt}) {
   const elapsed = Date.now()/1000 - frozenAt;
   return [run,attempt,round].every(identifier) && Number(round) <= Number(attempt) &&
-    id(frozenAt) && elapsed >= 0 && elapsed < 24*60*60;
+    id(frozenAt) && id(expiresAt) && elapsed >= 0 && Date.now()/1000 < expiresAt;
 }
-// 每次请求独立密封，复验材料目录清理前完成交付。原始错误和密封工具的输出均不进入公开日志。
-function diagnosed(args,options) {
-  const warning = () => console.error('::warning::无法保存修复阶段附带诊断。');
-  let dir;
-  try {
-    dir = mkdtempSync(join(env.RUNNER_TEMP,'repair-trace-'));
-  } catch {
-    warning();
-    return execFileSync('nixcache',args,options);
-  }
-  const trace = join(dir,'trace');
-  try {
-    return execFileSync('nixcache',[...args,'--diagnostic-output',trace],options);
-  } finally {
-    try {
-      if (existsSync(trace)) {
-        const output = join(env.RUNNER_TEMP,'repair-diagnostics');
-        mkdirSync(output,{recursive:true,mode:0o700});
-        const sealed = join(dir,'trace.enc');
-        execFileSync('nixcache',['artifact','seal','diagnostic',trace,sealed,
-          '--repo',repo,'--run-repository',env.GITHUB_REPOSITORY,'--run-id',env.GITHUB_RUN_ID,
-          '--run-attempt',env.GITHUB_RUN_ATTEMPT,'--artifact-key-file',join(credentials,'key')],options);
-        renameSync(sealed,join(output,basename(dir)+'.enc'));
-      }
-    } catch {
-      warning();
+// 这里只查询仓库策略所需的历史。失败时不把外部程序的原文写进公开日志。
+function query(args) {
+  if (!env.GH_TOKEN?.trim()) throw Error();
+  return execFileSync('gh',args,{encoding:'utf8',stdio:'pipe',env:{...env,GH_HOST:'github.com',GH_PROMPT_DISABLED:'1'}});
+}
+const api = (path,...args) => JSON.parse(query(['api',base+path,...args]));
+function pages(path,key) {
+  const list = api(path+'?per_page=100','--paginate','--slurp');
+  if (!Array.isArray(list) || !list.length || !list.every(page => Array.isArray(page[key]))) throw Error();
+  const items = list.flatMap(page => page[key]);
+  if (!list.every(page => page.total_count === items.length) || new Set(items.map(item=>item.id)).size !== items.length) throw Error();
+  for (const item of items) {
+    if (!id(item.id) || typeof item.name !== 'string' || !item.name) throw Error();
+    if (key === 'jobs') {
+      if (!id(item.run_id) || !id(item.run_attempt) || typeof item.conclusion !== 'string') throw Error();
+    } else if (typeof item.expired !== 'boolean' || !Number.isSafeInteger(item.size_in_bytes) || item.size_in_bytes < 0) {
+      throw Error();
     }
-    try { rmSync(dir,{recursive:true,force:true}); } catch { warning(); }
   }
+  return items;
 }
-
-function invoke(tool,args,cwd) {
-  if (tool === 'nixcache') {
-    args.push('--repo',repo,'--public-key',key,'--run-repository',env.GITHUB_REPOSITORY,
-      '--run-id',env.GITHUB_RUN_ID,'--run-attempt',env.GITHUB_RUN_ATTEMPT,
-      '--github-token-file',join(credentials,'token'));
-    if (args[1] === 'repair') args.push('--artifact-key-file',join(credentials,'key'));
-  }
-  const child = {...env};
-  delete child.GITHUB_TOKEN;
-  delete child.GH_TOKEN;
-  if (tool === 'gh') {
-    child.GH_HOST = 'github.com';
-    child.GH_TOKEN = planning ? readFileSync(join(credentials,'token'),'utf8').trim() : env.GH_TOKEN;
-    if (!child.GH_TOKEN?.trim()) throw Error('缺少作业令牌');
-  }
-  const options = {cwd,env:child,encoding:'utf8',stdio:'pipe'};
-  return tool === 'nixcache' ? diagnosed(args,options) : execFileSync(tool,args,options);
-}
-const api = (path,...args) => JSON.parse(invoke('gh',['api',base+path,...args]));
-const pages = (path,key) => api(path+'?per_page=100','--paginate','--slurp').flatMap(page => page[key]);
 
 // 证据格式随工具演进。原工作流来自核实过的提交，只读取文件，绝不执行其中的代码。
 function sameRelease(sha) {
@@ -76,109 +47,81 @@ function sameRelease(sha) {
   };
   const current = tag(readFileSync(new URL('../'+path,import.meta.url),'utf8'));
   if (!current) throw Error();
-  const source = invoke('gh',['api','repos/'+env.GITHUB_REPOSITORY+'/contents/'+path+'?ref='+sha,
+  const source = query(['api','repos/'+env.GITHUB_REPOSITORY+'/contents/'+path+'?ref='+sha,
     '-H','Accept: application/vnd.github.raw+json']);
   return current === tag(source);
 }
 
 function target(plan) {
-  if (!valid(plan)) throw Error();
+  if (!valid(plan)) {
+    if (id(plan.expiresAt) && Date.now()/1000 >= plan.expiresAt) return;
+    throw Error();
+  }
   const path = 'runs/'+plan.run;
   const origin = api(path);
-  if (origin.id !== Number(plan.run) || origin.run_attempt !== Number(plan.attempt) ||
+  if (origin.id !== Number(plan.run) || !id(origin.run_attempt) || !origin.status) throw Error();
+  if (!id(origin.repository?.id) || !id(origin.head_repository?.id) ||
+      ![origin.path,origin.head_branch,origin.head_sha,origin.event,origin.status].every(value => typeof value === 'string' && value) ||
+      (origin.status === 'completed' && typeof origin.conclusion !== 'string')) throw Error();
+  if (origin.run_attempt !== Number(plan.attempt) ||
       String(origin.repository.id) !== env.GITHUB_REPOSITORY_ID || origin.repository.id !== origin.head_repository.id ||
       origin.path !== '.github/workflows/build-nix-cache.yml' || origin.head_branch !== 'main' ||
       !/^[0-9a-f]{40}$/.test(origin.head_sha) || !['schedule','repository_dispatch','workflow_dispatch'].includes(origin.event) ||
-      origin.status !== 'completed' || origin.conclusion !== 'failure') throw Error();
-  if (!sameRelease(origin.head_sha)) throw Error();
+      origin.status !== 'completed' || origin.conclusion !== 'failure') return;
+  if (!sameRelease(origin.head_sha)) return;
   const jobs = pages(path+'/attempts/'+plan.attempt+'/jobs','jobs')
-    .filter(job => job.name === '按原始快照验收缓存' && job.run_id === origin.id && job.run_attempt === origin.run_attempt);
+    .filter(job => verificationJob(job) && job.run_id === origin.id && job.run_attempt === origin.run_attempt);
   const [job] = jobs;
-  if (jobs.length !== 1 || !id(job.id) || job.conclusion !== 'failure' ||
-      !job.steps.some(step => /^核对原快照、探针与归档 · (full|incremental)$/.test(step.name) && step.conclusion === 'failure')) throw Error();
+  // 专用修复附件只在原验收发现可修复故障时生成，Rust 还会核对密文及原快照。
+  if (jobs.length > 1) throw Error();
+  if (!job || job.conclusion !== 'failure') return;
   const artifacts = pages(path+'/artifacts','artifacts');
   const names = ['nixcache-repair-attempt-'+plan.attempt, 'nixcache-snapshot-attempt-'+plan.round];
   for (const name of names) {
     const matches = artifacts.filter(item => item.name === name);
     const [item] = matches;
-    if (matches.length !== 1 || !id(item.id) || item.expired !== false || !(item.size_in_bytes > 0) ||
-        item.workflow_run.id !== origin.id || item.workflow_run.head_sha !== origin.head_sha ||
-        item.workflow_run.repository_id !== origin.repository.id || item.workflow_run.head_branch !== 'main' ||
-        item.workflow_run.head_repository_id !== origin.head_repository.id) throw Error();
+    if (matches.length > 1) throw Error();
+    if (!item || item.expired || item.size_in_bytes === 0) return;
+    const source = item.workflow_run;
+    if (!id(source?.id) || !id(source.repository_id) || !id(source.head_repository_id) ||
+        typeof source.head_sha !== 'string' || typeof source.head_branch !== 'string') throw Error();
+    if (source.id !== origin.id || source.head_sha !== origin.head_sha ||
+        source.repository_id !== origin.repository.id || source.head_branch !== 'main' ||
+        source.head_repository_id !== origin.head_repository.id) return;
   }
-  return {job:job.id,names};
+  return job.id;
 }
 
-function claim(plan,names) {
-  const dir = mkdtempSync(join(env.RUNNER_TEMP,'retry-'));
-  try {
-    const original = join(dir,'original');
-    mkdirSync(original);
-    for (const [index,name] of names.entries()) {
-      invoke('gh',['run','download',plan.run,'--repo',env.GITHUB_REPOSITORY,'--name',name],index ? original : dir);
-    }
-    if (!readFileSync(join(dir,'snapshot.enc')).equals(readFileSync(join(original,'snapshot.enc')))) throw Error();
-    return JSON.parse(invoke('nixcache',['snapshot','repair','--claim-retry','--input','snapshot.enc',
-      '--diagnostics','verify-diagnostic.enc','--source-run',plan.run,'--source-attempt',plan.attempt],dir)).retry === true;
-  } finally {
-    rmSync(dir,{recursive:true,force:true});
-  }
-}
-
-const [mode,repo,key,credentials] = process.argv.slice(2);
-if (!['repair','claim','dispatch'].includes(mode)) throw Error('无效复验阶段');
-const planning = mode !== 'dispatch';
-if (planning && (!repo || !key || !credentials)) throw Error('缺少缓存目标、可信公钥或凭据目录');
-if (mode === 'repair') {
-  try {
-    if (!sameRelease(env.SOURCE_REVISION)) {
-      summary('原验收使用其他版本的工具，跳过该次修复，请重新构建。');
-    } else {
-      process.stdout.write(invoke('nixcache',['snapshot','repair','--input','snapshot.enc',
-        '--diagnostics','verify-diagnostic.enc','--source-run',env.SOURCE_RUN,
-        '--source-attempt',env.SOURCE_ATTEMPT],join(env.RUNNER_TEMP,'repair')));
-    }
-  } catch (error) {
-    console.error('::error::复核原快照失败，请查看加密诊断。');
-    process.exitCode = error.status || 1;
-  }
-} else {
-  reverify();
-}
-
-function reverify() {
-  const plans = [];
-  let candidates;
-  try {
-    candidates = JSON.parse(planning ? invoke('nixcache',['snapshot','retries']) : env.PLANS);
-    if (!Array.isArray(candidates)) throw Error();
-  } catch {
-    throw Error('无法核实原快照的复验资格，请检查修复记录。');
-  }
-  const attempted = new Set();
-  for (const plan of candidates) {
-    try {
-      const {job,names} = target(plan);
-      const {run,attempt,round,frozenAt} = plan;
-      const snapshot = run+'/'+round;
-      if (attempted.has(snapshot)) continue;
-      attempted.add(snapshot);
-      if (planning) {
-        if (claim(plan,names)) plans.push({run,attempt,round,frozenAt,job});
-        else summary('原归档身份未能核实或复验已领取，不再自动重试。身份变化时请重新构建。');
-      } else {
-        if (job !== plan.job || !valid(plan)) throw Error();
-        try {
-          invoke('gh',['api',base+'jobs/'+job+'/rerun','-X','POST']);
-          summary('已申请原运行的只读复验。首次验收、构建和发布的失败记录仍然保留。');
-        } catch {
-          summary('未确认只读复验的调度结果，不再自动重发。请核对原运行的尝试记录。');
-          process.exitCode = 1;
+const mode = process.argv[2];
+try {
+  if (mode === 'repair') {
+    if (sameRelease(env.SOURCE_REVISION)) appendFileSync(env.GITHUB_OUTPUT,'compatible=true\n');
+    else summary('原验收使用其他版本的工具，跳过该次修复，请重新构建。');
+  } else {
+    if (!['select','preflight'].includes(mode)) throw Error();
+    const planning = mode === 'select';
+    const items = JSON.parse(planning ? readFileSync(join(env.RUNNER_TEMP,'candidates'),'utf8') : env.PLANS);
+    if (!Array.isArray(items)) throw Error();
+    const plans = [];
+    for (const item of items) {
+      const snapshot = planning ? item : item.snapshot;
+      try {
+        if (!planning && !id(item.job)) throw Error();
+        const job = target(snapshot);
+        if (!job || (!planning && job !== item.job)) {
+          summary('原运行、版本或附件已不符合复验条件，跳过。');
+          continue;
         }
+        plans.push({snapshot,job});
+      } catch {
+        process.exitCode = 1;
+        console.error('::error::无法核实作业、原运行或附件，未发出复验请求。请人工核对。');
       }
-    } catch {
-      summary('原运行、修复结果、附件或 24 小时窗口无法核实，未确认复验。材料失效时请重新构建。');
     }
+    // 部分查询失败仍保留非零状态。已独立核实的其他作业可以继续，避免耗尽它们的一次性资格。
+    if (plans.length || !process.exitCode) appendFileSync(env.GITHUB_OUTPUT,'plans='+JSON.stringify(plans)+'\n');
   }
-  if (planning) appendFileSync(env.GITHUB_OUTPUT,'plans='+JSON.stringify(plans)+'\n');
+} catch {
+  process.exitCode = 1;
+  console.error('::error::无法读取复验参数或查询原工作流，未发出复验请求。');
 }

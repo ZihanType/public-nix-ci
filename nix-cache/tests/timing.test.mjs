@@ -74,9 +74,9 @@ test('终态按公共工作流创建到最后完成的作业计时，覆盖报�
   const jobs = [
     job('Build x86_64-linux',10,15,55),job('Build aarch64-darwin',10,25,60),
     job('核对平台回执并统一发布',60,70,80),
-    job('按原始快照验收缓存',80,90,120),
+    job('verify-publication · 任意验收标题',80,90,120),
     {...job('本次构建实际上传量',80,82,130),conclusion:'failure'},
-    job('按原始快照验收缓存',160,165,185,2),
+    job('verify-publication · 任意验收标题',160,165,185,2),
     job('Build x86_64-linux',10,15,55,2),
   ].map((j,id)=>({...j,run_id:run.id,id:id+1}));
   const pages = [{jobs:jobs.slice(0,3),total_count:7},{jobs:jobs.slice(3),total_count:7}];
@@ -105,7 +105,7 @@ test('统计作业启动前已开始下一次重试时，按当前完成事件�
   const run = {id:17,created_at:iso(0),run_attempt:1,status:'completed',conclusion:'failure'};
   const jobs = [
     {...job('本次构建实际上传量',1,3,8),conclusion:'failure'},
-    job('按原始快照验收缓存',9,10,null,2),
+    job('verify-publication · 任意验收标题',9,10,null,2),
   ].map((j,id)=>({...j,run_id:run.id,id:id+1}));
   const final = completedTiming(run,[{jobs,total_count:2}]);
   assert.equal(final.totalMs,8000);

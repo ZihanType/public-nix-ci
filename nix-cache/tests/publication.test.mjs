@@ -1,20 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { publication, readJobs } from '../publication.mjs';
+import { publication as choose, readJobs } from '../publication.mjs';
 
 const linux = 'x86_64-linux', darwin = 'aarch64-darwin';
 const systems = [linux,darwin];
-const capture = '上传运行时及构建依赖并生成回执';
-const proof = '仅在取得本轮失败目标和加密诊断后继续捕获';
-const complete = '已保存完整构建回执', partial = '已保存部分构建回执', empty = '本平台没有可发布的构建产物';
+const complete='complete', partial='partial', empty='empty';
 const step = (name,conclusion='success') => ({name,conclusion});
+const capture='任意展示标题';
 function job(system,marker,attempt=1) {
-  const good = marker === complete;
-  return {id:attempt, name:'Build '+system, run_attempt:attempt, runner_id:attempt, status:'completed',
-    started_at:'start-'+attempt,completed_at:'end-'+attempt,conclusion:good ? 'success' : 'failure',
-    steps:[step('构建本平台全部配置并显示构建和下载计划',good ? 'success':'failure'),
-      step(proof,good ? 'skipped':'success'),step(capture),
-      step(marker),step('保留原构建失败',good ? 'skipped':'failure')]};
+  const files=['nixcache-outcome-'+system+'-'+marker+'-attempt-'+attempt];
+  if (marker!==empty) files.push('nixcache-receipt-'+system+'-attempt-'+attempt);
+  if (marker!==complete) files.push('diagnostic-'+system+'-attempt-'+attempt);
+  return {id:attempt, name:'Build '+system+' · 展示名可改', run_attempt:attempt, runner_id:attempt, status:'completed',
+    started_at:'start-'+attempt,completed_at:'end-'+attempt,conclusion:marker===complete ? 'success':'failure',
+    steps:[step(capture)],files};
+}
+function publication(systems,jobs,attempt,annotations){
+  return choose(systems,jobs,attempt,annotations,new Set(jobs.flatMap(job=>job.files)));
 }
 
 test('正式、手动和预热统一按实际回执选择，两个平台都构建失败也能发布成功依赖', () => {
@@ -62,13 +64,9 @@ test('缺少已保存的回执、其他步骤失败、任务取消、重复或�
   const next = job(linux,partial,2);
   for (const invalid of [
     {...next,conclusion:'cancelled'}, {...next,status:'in_progress'},
-    {...next,steps:[...next.steps,step(complete)]},
-    {...next,steps:[...next.steps,step('验证私有提交及锁文件','failure')]},
-    {...next,steps:[...next.steps,step(capture,'failure')]},
-    {...next,steps:next.steps.filter(s=>s.name !== capture)},
-    {...next,steps:next.steps.filter(s=>s.name !== proof)},
-    {...next,steps:next.steps.slice(1)},
-    {...next,steps:next.steps.slice(0,-1)}, {...next,conclusion:'success'},
+    {...next,files:[...next.files,'nixcache-outcome-'+linux+'-complete-attempt-2']},
+    {...next,files:next.files.filter(file=>!file.includes('receipt'))},
+    {...next,conclusion:'success'},
   ]) assert.throws(()=>publication(systems,[...previous,invalid],2));
   assert.throws(()=>publication(systems,[...previous,next,next],2));
   assert.throws(()=>publication(systems,[next],2));
@@ -114,18 +112,19 @@ test('短时查询错误和未完成记录可稍后再查，始终缺少作业�
 test('重跑构建成功但上传失败，两平台旧回执均不能发起新发布', () => {
   const rerun = job(linux,complete,2);
   rerun.conclusion = 'failure';
+  rerun.files=[];
   rerun.steps = [rerun.steps[0],step(capture,'failure')];
   const result = publication(systems,[job(linux,complete),job(darwin,complete),rerun],2);
   assert.deepEqual(result.attempts,{});
   assert.equal(result.complete,false);
   assert.equal(result.round,2);
-  assert.match(result.summary,/x86_64-linux .*成功.*失败.*无回执/);
+  assert.match(result.summary,/x86_64-linux .*未完成.*失败.*无回执/);
 });
 
 test('重跑记录暂缺时不能沿用旧平台回执，未就绪超时也要拒绝', async () => {
   const first = job(linux,complete), other = job(darwin,complete);
   const partial = [first,other,{...other,run_attempt:2}];
-  const rerun = {...job(linux,complete,2),conclusion:'failure',steps:[first.steps[0],step(capture,'failure')]};
+  const rerun = {...job(linux,complete,2),files:[],conclusion:'failure',steps:[first.steps[0],step(capture,'failure')]};
   let ready = false;
   const jobs = await readJobs(systems,2,()=>[{jobs: ready ? [...partial,rerun] : partial}],()=>{ ready = true; });
   assert.deepEqual(publication(systems,jobs,2).attempts,{});
@@ -136,7 +135,7 @@ test('已分配的重跑作业在回执标记前中断，不倒取上轮附件',
   const previous = job(linux,complete), other = job(darwin,complete);
   for (const conclusion of ['failure','timed_out','cancelled']) {
     for (const steps of [[],[previous.steps[0]],[previous.steps[0],step(capture)]]) {
-      const interrupted = {...job(linux,complete,2),conclusion,steps};
+      const interrupted = {...job(linux,complete,2),files:[],conclusion,steps};
       const selected = publication(systems,[previous,other,{...other,run_attempt:2},interrupted],2);
       assert.deepEqual(selected.attempts,{});
       assert.equal(selected.complete,false);
@@ -171,7 +170,7 @@ test('平台日志上传故障已告警时仍发布成功回执，其他失败�
   built.steps.push(step('保存成功的平台构建日志','failure'),step('提示平台构建日志上传失败'));
   assert.equal(publication([linux],[built],1).complete,true);
   assert.throws(()=>publication([linux],[{...built,conclusion:'failure'}],1));
-  built.steps.push(step('停止 Runner 内的 GHCR 读取代理','failure'));
+  built.files=[];
   assert.throws(()=>publication([linux],[built],1));
 });
 
@@ -191,12 +190,19 @@ test('附带诊断上传失败且已告警，完整或部分回执仍可发布�
   for (const marker of [complete,partial]) {
     const built = job(linux,marker);
     built.steps.push(step('保存加密诊断','failure'));
-    assert.throws(()=>publication([linux],[built],1));
     built.steps.push(step('提示诊断交付失败'));
     const result = publication([linux],[built],1);
     assert.equal(result.complete,marker === complete);
     assert.match(result.summary,marker === complete ? /待发布/ : /待部分发布/);
-    built.steps.push(step(capture,'failure'));
+    built.files=built.files.filter(file=>!file.includes('receipt'));
     assert.throws(()=>publication([linux],[built],1));
   }
+});
+
+test('必需诊断上传失败只排除当前平台，其他已核实的平台仍进入发布',()=>{
+  const failed = job(linux,partial);
+  failed.files=failed.files.filter(file=>!file.startsWith('diagnostic-'));
+  const result=publication(systems,[failed,job(darwin,complete)],1);
+  assert.equal(result.complete,false);
+  assert.deepEqual(result.attempts,{[darwin]:1});
 });

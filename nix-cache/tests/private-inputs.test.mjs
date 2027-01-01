@@ -129,7 +129,7 @@ test('原生程序与工作流一起升级，可直接执行调度检查、重�
   const options = {encoding:'utf8', env:{PATH:process.env.PATH}};
   const version = spawnSync('nixcache',['--version'],options);
   if (version.error?.code === 'ENOENT' && !process.env.GITHUB_ACTIONS) return t.skip('本地未安装原生工具');
-  if (process.env.GITHUB_ACTIONS) assert.equal(version.stdout?.trim(),'nixcache 19.0.1');
+  if (process.env.GITHUB_ACTIONS) assert.equal(version.stdout?.trim(),'nixcache 20.0.0');
   else assert.match(version.stdout?.trim(),/^nixcache (?:[0-9]+\.[0-9]+\.[0-9]+|test-ghcr)$/);
   const commands = {
     metadata:['--repo','--public-key','--github-token-stdin'],
@@ -190,7 +190,7 @@ test('失败诊断加密，实例名、Store 路径、提交与摘要均不进�
   const opts = fixture(t);
   const {cwd,env} = opts;
   const marker = '/nix/store/' + 'a'.repeat(32) + '-private-host ' + 'f'.repeat(40) + ' sha256:' + 'e'.repeat(64);
-  const result = spawnSync('bash',[script('private-run.sh'),'build','test/cache','x86_64-linux','bash','-c',
+  const result = spawnSync('bash',[script('private-run.sh'),'register','test/cache','x86_64-linux','bash','-c',
     'test -z "$ARTIFACT_KEY" && echo "$1" >&2 && exit 42','fixture',marker],opts);
   assert.equal(result.status,42);
   assert.doesNotMatch(result.stdout + result.stderr,/private-host|nix\/store|fffffff|sha256/);
@@ -204,67 +204,4 @@ test('失败诊断加密，实例名、Store 路径、提交与摘要均不进�
   env.GITHUB_RUN_ID='43';
   assert.equal(open().status,0);
   assert.equal(readFileSync(output,'utf8').trim(),marker);
-});
-
-test('网页在构建结束前收到计划，原始诊断和构建 JSON 不会进入日志或 Summary', async t => {
-  const opts = fixture(t);
-  const {cwd, env} = opts;
-  const summary = join(cwd, 'summary');
-  const resume = join(cwd, 'resume');
-  const scriptFile = (name, body) => writeFileSync(join(cwd, name), '#!/bin/bash\nset -eu\n' + body, {mode:0o700});
-  Object.assign(env, {PATH: cwd + ':' + env.PATH, GITHUB_STEP_SUMMARY: summary});
-  scriptFile('nixcache', 'test "$2" = check-key && test "$3" = --artifact-key-file && test -z "${ARTIFACT_KEY-}" && test -n "$(cat "$4")"');
-  scriptFile('nix-store', `
-    test "$*" = "--query --requisites --include-outputs /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-private.drv"
-    echo '/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-local'
-  `);
-  scriptFile('nix', `
-    if [[ "$1" == eval ]]; then
-      [[ "$*" != *configurationInstances* ]]
-      echo '{"nixos":{"private-host":"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-private.drv"}}'
-      exit 0
-    fi
-    test "$1" = build
-    test "$2" = --log-format && test "$3" = internal-json
-    test -z "\${ARTIFACT_KEY:-}" && test -z "\${GITHUB_STEP_SUMMARY:-}"
-    echo '@nix {"action":"msg","msg":"these 2 derivations will be built:"}' >&2
-    echo '@nix {"action":"msg","msg":"  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-2.12.drv"}' >&2
-    echo '@nix {"action":"msg","msg":"  /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-private-account-1.2.drv"}' >&2
-    echo '@nix {"action":"msg","msg":"these 3 paths will be fetched (4.1 MiB download, 15.3 MiB unpacked):"}' >&2
-    echo '@nix {"action":"start","type":100,"id":42,"fields":["/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-private","http://127.0.0.1:37515","local"]}' >&2
-    echo '@nix {"action":"stop","id":42}' >&2
-    echo '@nix {"action":"msg","msg":"private diagnostic"}' >&2
-    # 只有父进程看到实时计划后才会放行，构建完成后批量打印会触发超时。
-    for attempt in {1..100}; do
-      if [[ -f "$RUNNER_TEMP/resume" ]]; then
-        echo '[{"private":"result"}]'
-        exit 0
-      fi
-      sleep 0.05
-    done
-    exit 1
-  `);
-  const child = spawn('bash', [script('private-run.sh'), 'build', 'test/cache', 'x86_64-linux', process.execPath,
-    script('build-systems.mjs'), 'build', '--live', '--system', 'x86_64-linux', '--observe', 'true', '--proxy-port', '37515'], { ...opts, stdio:['ignore','pipe','pipe','pipe'] });
-  let web = '', other = '';
-  child.stdio[3].on('data', chunk => {
-    web += chunk;
-    if (web.includes('下载 3 条路径')) writeFileSync(resume, '');
-  });
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { other += data; });
-  const [code] = await once(child, 'close');
-  assert.equal(code, 0);
-  assert.doesNotMatch(web, /hello|名称|账户/);
-  assert.match(web, /构建 2 项，下载 3 条路径/);
-  assert.doesNotMatch(web + other, /private|diagnostic|\/nix\/store|result/);
-  assert.equal(existsSync(summary), false);
-  assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'build.json'))), [{private:'result'}]);
-  const {traversalAtMs,startedAtMs,finishedAtMs,status,...evidence} = JSON.parse(readFileSync(join(cwd, 'reuse-evidence.json')));
-  assert.equal(status,0);
-  assert.ok(traversalAtMs <= startedAtMs);
-  assert.ok(Number.isSafeInteger(startedAtMs) && finishedAtMs >= startedAtMs && finishedAtMs <= Date.now());
-  assert.deepEqual(evidence, {
-    before: ['/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-local'],
-    copies: {'/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-private':'proxy'},
-  });
 });

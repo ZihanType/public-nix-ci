@@ -13,7 +13,7 @@ test('同一互斥组内只用单台 Linux 手动重建，无旧索引、私有�
   assert.match(recovery, /^concurrency:\n  group: nixcache-operations\n  queue: max\n  cancel-in-progress: false$/m);
   assert.deepEqual(recovery.match(/runs-on:.+/g), ['runs-on: ubuntu-latest']);
   assert.match(recovery, /permissions:\n      contents: read\n      packages: write/);
-  assert.match(recovery, /uses: ZihanType\/nixcache-oci\/actions\/install@v19\.0\.1\s+[\s\S]*CACHE_TOKEN: \$\{\{ github.token \}\}[\s\S]*nixcache rebuild-index --repo "\$CACHE_REPO" --public-key "\$CACHE_PUBLIC_KEY"[\s\S]*--github-token-stdin/);
+  assert.match(recovery, /uses: ZihanType\/nixcache-oci\/actions\/install@v20\.0\.0\s+[\s\S]*CACHE_TOKEN: \$\{\{ github.token \}\}[\s\S]*nixcache rebuild-index --repo "\$CACHE_REPO" --public-key "\$CACHE_PUBLIC_KEY"[\s\S]*--github-token-stdin/);
   assert.doesNotMatch(recovery, /matrix:|secrets\.|checkout@|install-nix|build-cache|artifact@|id-token:|actions:|NIX_SIGNING|D1|worker|metadata-url|continue-on-error/);
   for (const key of ['CACHE_REPO','CACHE_PUBLIC_KEY']) {
     const expected = read('build').split('\n').find(line => line.startsWith('  ' + key + ': '));

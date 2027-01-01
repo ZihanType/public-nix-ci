@@ -30,7 +30,7 @@ jobs:
       packages: read
     steps:
       - name: 在 Summary 展示 GHCR 可核算占用
-        uses: ZihanType/nixcache-oci/actions/report@v19.0.1
+        uses: ZihanType/nixcache-oci/actions/report@v20.0.0
         with:
           repo: ${{ env.CACHE_REPO }}
           github-token: ${{ github.token }}

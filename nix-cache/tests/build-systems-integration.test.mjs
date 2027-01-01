@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { gunzipSync } from 'node:zlib';
+import { randomBytes } from 'node:crypto';
 
 // 使用无外部输入的 flake，确认发现阶段无需跨平台求值，同平台构建不遗漏第二个根。
 test('从真实 flake 发现平台，一次构建跨管理器同名的两个配置并检查构建输出', { skip: spawnSync('nix', ['--version']).status !== 0 }, () => {
@@ -108,40 +110,49 @@ exec "$REAL_NIX" "$@"
 printf '%s\\n' "$OUT_PATHS" >> "${session}/notified"
 `, { mode:0o700 });
     writeFileSync(join(session, 'hook'), hook);
+    const key = join(directory,'attachment');
+    writeFileSync(key,randomBytes(32).toString('base64'),{mode:0o600});
+    const manifest = join(directory,'build-targets.json');
+    const context = () => [...scope.slice(0,4),'--artifact-key-file',key,
+      '--input-id-file',join(directory,'input-id'),'--run-id','921','--run-attempt','3',
+      '--run-repository','fixture/ci'];
+    Object.assign(env,{GITHUB_REPOSITORY:'fixture/ci',GITHUB_ACTIONS:'true'});
+    const invoke = (overrides={}) => spawnSync('nixcache', ['build',...context(),
+      '--build-session',session,'--proxy-port','37515','--build-targets',manifest,
+      '--build-targets-sha256-file',join(directory,'build-targets.sha256'),'--output-directory',directory],
+      {cwd,env:{...env,...overrides},encoding:'utf8'});
     const reject = overrides => {
-      const stale = spawnSync(process.execPath, [
-        fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build',
-        ...scope,'--build-session',session,'--proxy-port','37515',
-      ], { cwd, env:{...env,...overrides}, encoding:'utf8' });
+      const stale = invoke(overrides);
       assert.notEqual(stale.status, 0);
       assert.doesNotMatch(stale.stderr, /nixcache-build-invoked|private-user|cache-one|same\.host/);
+      rmSync(join(directory,'build-diagnostic.enc'),{force:true});
     };
     reject({GITHUB_RUN_ATTEMPT:'4'});
     scope[3]='aarch64-darwin'===system?'x86_64-linux':'aarch64-darwin';
     reject();
     scope[3]=system;
     writeFileSync(lock,emptyLock+'\n');
-    reject();
+    assert.throws(()=>script('build-systems','identity',...scope));
     writeFileSync(lock,emptyLock);
     commit();
-    reject();
+    assert.throws(()=>script('build-systems','identity',...scope));
     run('git',['checkout','--quiet','--detach','HEAD^']);
-    const manifest = join(directory,'build-targets.json');
     writeFileSync(manifest, JSON.stringify({...registered, targets:registered.targets.slice(1)}));
     reject();
     writeFileSync(manifest, JSON.stringify(registered));
-    // 会话已经准备就绪。工作流只收集复制活动，不自行解析或重算代理的基线。
+    script('build-systems','identity',...scope);
     const unavailable = join(directory,'nix-store');
     writeFileSync(unavailable,'#!/bin/sh\nexit 90\n',{mode:0o755});
-    const logs = join(directory,'private-build-log');
-    mkdirSync(logs,{mode:0o700});
-    const build = spawnSync(process.execPath, [
-      fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build', '--live',...scope,
-      '--build-session',session,'--proxy-port','37515','--log-dir',logs,
-    ], { cwd, env, encoding: 'utf8', stdio: ['ignore','pipe','pipe','pipe'] });
+    const build=invoke();
     rmSync(unavailable);
     assert.equal(build.status, 0, build.stderr);
-    assert.doesNotMatch(build.output[3], /private-user|same\.host|nix\/store/);
+    assert.doesNotMatch(build.stdout+build.stderr, /private-user|same\.host|nix\/store/);
+    const logs=join(directory,'nixcache-build-log');
+    for(const file of ['events.log','timing.json']){
+      const plain = join(directory,file+'.gz');
+      run('nixcache',['artifact','open','diagnostic',join(logs,file+'.gz.enc'),plain,...context()]);
+      writeFileSync(join(logs,file),gunzipSync(readFileSync(plain)));
+    }
     const observed = JSON.parse(readFileSync(join(directory,'reuse-evidence.json')));
     assert.equal(observed.before, undefined);
     assert.deepEqual(observed.copies, {});
@@ -180,11 +191,14 @@ printf '%s\\n' "$OUT_PATHS" >> "${session}/notified"
       .replace('system-manager."same.host" = item "cache-two";','');
     writeFileSync(join(cwd,'flake.nix'),failing);
     rmSync(buildFile);
-    const failed = spawnSync(process.execPath,[
-      fileURLToPath(new URL('../build-systems.mjs', import.meta.url)), 'build',...scope,'--proxy-port','37515',
-    ],{cwd,env,encoding:'utf8'});
+    run('git',['add','flake.nix']);
+    commit();
+    for (const name of ['input-id','build-targets.json','build-targets.sha256','reuse-evidence.json']) rmSync(join(directory,name));
+    script('lock-file','save','false');
+    script('build-systems','register',...scope);
+    const failed=invoke();
     assert.notEqual(failed.status,0);
-    assert.equal(failed.stderr.split('nixcache-build-invoked').length-1,1);
+    assert.doesNotMatch(failed.stderr,/nixcache-build-invoked|private-user/);
     const {failedBuild} = JSON.parse(readFileSync(join(directory,'failed-build.json')));
     assert.equal(failedBuild.length,1);
     assert.ok(failedBuild[0].endsWith('-cache-one.drv'));
@@ -192,10 +206,8 @@ printf '%s\\n' "$OUT_PATHS" >> "${session}/notified"
     assert.ok(graph.includes(one));
     assert.ok(!roots.some(root=>graph.includes(root)));
     const evidence = JSON.parse(readFileSync(join(directory,'reuse-evidence.json')));
-    assert.ok(evidence.before.includes(one));
-    assert.equal(evidence.status, 1);
-    assert.ok(evidence.traversalAtMs >= registration.finishedAtMs &&
-      evidence.traversalAtMs <= evidence.startedAtMs && evidence.startedAtMs <= evidence.finishedAtMs);
+    assert.equal(evidence.status,failed.status);
+    assert.ok(evidence.finishedAtMs >= evidence.startedAtMs);
 
     // 另一次尝试中选中的分支求值失败，不能删掉它继续登记其他配置。
     const broken = env.RUNNER_TEMP = join(directory,'broken');

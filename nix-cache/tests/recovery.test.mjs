@@ -32,7 +32,7 @@ test('仅忽略因容量不足而显式保留的汇总失败，发布或验收�
   for (const failed of [
     {...summary,steps:[{name:'汇总发布结果',conclusion:'failure'}]},
     {...summary,steps:[...summary.steps,{name:'其他错误',conclusion:'failure'}]},
-    {...summary,name:'按原始快照验收缓存'},
+    {...summary,name:'verify-publication · 任意验收标题'},
   ]) assert.deepEqual(retryTargets([job,failed],1,annotations),[]);
 });
 
@@ -55,11 +55,11 @@ test('重跑单平台、只重跑发布和安排恢复均重新核对开关，�
   const workflow = name => readFileSync(new URL('../../.github/workflows/'+name+'-nix-cache.yml',import.meta.url),'utf8');
   const build = workflow('build');
   const job = name => build.split('\n  '+name+':')[1].split(/\n  [a-z-]+:/)[0];
-  for (const name of ['validate-runtime','build-cache','publish-index','plan-recovery']) {
+  for (const name of ['validate-runtime','build-cache','select-publication','publish-index','plan-recovery']) {
     assert.match(job(name),/vars.NIXCACHE_GHCR_ROLLOUT .*'enabled'[\s\S]*'acceptance' && !inputs.prewarm[\s\S]*repository_dispatch[\s\S]*workflow_dispatch/,name);
   }
-  assert.match(job('build-cache'), /nixcache check-scheduling --repo "\$CACHE_REPO" --github-token-stdin[\s\S]*artifact open inputs[\s\S]*PRIVATE_REPO_ACCESS_TOKEN/);
-  assert.match(job('publish-index'), /vars.NIXCACHE_GHCR_ROLLOUT[\s\S]*node nix-cache\/publication.mjs[\s\S]*actions\/finish/);
+  assert.match(job('build-cache'), /nixcache check-scheduling --repo "\$CACHE_REPO" --github-token-stdin[\s\S]*download-inputs[\s\S]*PRIVATE_REPO_ACCESS_TOKEN/);
+  assert.match(job('select-publication')+job('publish-index'), /vars.NIXCACHE_GHCR_ROLLOUT[\s\S]*node nix-cache\/publication.mjs[\s\S]*actions\/finish/);
   assert.doesNotMatch(job('verify-publication'), /NIXCACHE_GHCR_ROLLOUT|check-scheduling/);
   assert.match(workflow('recover'), /NIXCACHE_GHCR_ROLLOUT: .*vars.NIXCACHE_GHCR_ROLLOUT/);
 });

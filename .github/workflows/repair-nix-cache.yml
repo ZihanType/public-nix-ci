@@ -28,7 +28,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: ZihanType/nixcache-oci/actions/install@v19.0.1
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.0
       - env:
           CACHE_TOKEN: ${{ github.token }}
         run: |
@@ -36,11 +36,7 @@ jobs:
           nixcache snapshot repair-recovered --repo "$CACHE_REPO" --public-key "$CACHE_PUBLIC_KEY" \
             --run-repository "$GITHUB_REPOSITORY" --github-token-stdin <<<"${CACHE_TOKEN:?}"
 
-  repair:
-    concurrency:
-      group: nixcache-operations
-      queue: max
-      cancel-in-progress: false
+  origin:
     if: >-
       github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' && github.repository == 'ZihanType/public-nix-ci' && contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion) &&
       github.event.workflow_run.repository.id == github.event.repository.id &&
@@ -49,16 +45,14 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.path == '.github/workflows/build-nix-cache.yml' &&
       ((vars.NIXCACHE_GHCR_ROLLOUT || 'enabled') == 'enabled' || vars.NIXCACHE_GHCR_ROLLOUT == 'acceptance')
-    name: 复核缺失归档、补建受控清单并领取已修复的原快照
+    name: 核对修复来源及发行版本
     outputs:
-      plans: ${{ steps.claim.outputs.plans }}
-      attempt: ${{ github.run_attempt }}
+      artifact: ${{ steps.evidence.outputs.artifact }}
+      compatible: ${{ steps.version.outputs.compatible }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
-      # 仅独立修复作业可在核实原正文后补写相同清单，验收作业仍只读。
-      packages: write
     steps:
       - name: 核对来源仓库、受信分支、原运行及尝试
         if: github.event.workflow_run.conclusion == 'failure'
@@ -89,81 +83,200 @@ jobs:
               .workflow_run.head_repository_id == $run.head_repository.id) |
             .id | tostring | select(test("^[1-9][0-9]*$"))' <<<"$list")
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
-      - uses: ZihanType/nixcache-oci/actions/install@v19.0.1
-      - if: steps.evidence.outputs.artifact != ''
-        uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ github.event.workflow_run.id }}
-          artifact-ids: ${{ steps.evidence.outputs.artifact }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/repair
-      # 同一个写作业串行领取。成功的后续构建也可能刚补传了原快照所需的归档。
-      # workflow_run 的 github.sha 来自受信默认分支，不执行事件所携带的源版本。
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: 以独立身份复核原快照、当前签名条目和 GHCR 实物
+      - id: version
         if: steps.evidence.outputs.artifact != ''
         env:
+          GH_TOKEN: ${{ github.token }}
           SOURCE_REVISION: ${{ github.event.workflow_run.head_sha }}
+        run: node nix-cache/reverify.mjs repair
+
+  repair:
+    concurrency:
+      group: nixcache-operations
+      queue: max
+      cancel-in-progress: false
+    needs: origin
+    name: 复核并补建受控清单
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.0
+      - if: needs.origin.outputs.compatible == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          artifact-ids: ${{ needs.origin.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/repair
+      - name: 以独立身份复核原快照、当前签名条目和 GHCR 实物
+        if: needs.origin.outputs.compatible == 'true'
+        env:
           SOURCE_RUN: ${{ github.event.workflow_run.id }}
           SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           CACHE_TOKEN: ${{ github.token }}
         run: |
           export -n CACHE_TOKEN ARTIFACT_KEY
-          umask 077
-          credentials=$(mktemp -d "$RUNNER_TEMP/reverify.XXXXXX")
-          trap 'rm -rf "$credentials"' EXIT
-          printf '%s' "${CACHE_TOKEN:?}" > "$credentials/token"
-          printf '%s' "${ARTIFACT_KEY:?}" > "$credentials/key"
-          node nix-cache/reverify.mjs repair "$CACHE_REPO" "$CACHE_PUBLIC_KEY" "$credentials"
+          nixcache snapshot repair --input "$RUNNER_TEMP/repair/snapshot.enc" \
+            --diagnostics "$RUNNER_TEMP/repair/verify-diagnostic.enc" --source-run "$SOURCE_RUN" --source-attempt "$SOURCE_ATTEMPT" \
+            --repo "$CACHE_REPO" --public-key "$CACHE_PUBLIC_KEY" --run-repository "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --sealed-diagnostic-output "$RUNNER_TEMP/repair.enc" --diagnostic-repo "$CACHE_REPO" \
+            --diagnostic-key-file /dev/fd/9 9<<<"${ARTIFACT_KEY:?}" \
+            --github-token-file /dev/fd/8 --artifact-key-file /dev/fd/7 8<<<"${CACHE_TOKEN:?}" 7<<<"${ARTIFACT_KEY:?}"
+      - name: 上传附带的加密诊断
+        id: diagnostic
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-repair-diagnostic-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repair.enc
+          retention-days: 7
+          if-no-files-found: ignore
+      - if: always() && steps.diagnostic.outcome == 'failure'
+        run: echo '::warning::附带诊断上传失败。'
 
-      - id: claim
+  select:
+    name: 查询可复验的原快照
+    needs: repair
+    outputs:
+      plans: ${{ steps.select.outputs.plans }}
+      attempt: ${{ github.run_attempt }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.0
+      - name: 读取原快照的复验窗口
         env:
           ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           CACHE_TOKEN: ${{ github.token }}
         run: |
           export -n CACHE_TOKEN ARTIFACT_KEY
-          umask 077
-          credentials=$(mktemp -d "$RUNNER_TEMP/reverify.XXXXXX")
-          trap 'rm -rf "$credentials"' EXIT
-          printf '%s' "${CACHE_TOKEN:?}" > "$credentials/token"
-          printf '%s' "${ARTIFACT_KEY:?}" > "$credentials/key"
-          node nix-cache/reverify.mjs claim "$CACHE_REPO" "$CACHE_PUBLIC_KEY" "$credentials"
-
-      - name: 保存修复与复验领取的加密诊断
-        if: always()
+          nixcache snapshot retries --repo "$CACHE_REPO" --public-key "$CACHE_PUBLIC_KEY" \
+            --run-repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --sealed-diagnostic-output "$RUNNER_TEMP/retries.enc" --diagnostic-repo "$CACHE_REPO" \
+            --diagnostic-key-file /dev/fd/9 9<<<"${ARTIFACT_KEY:?}" --github-token-stdin <<<"${CACHE_TOKEN:?}" > "$RUNNER_TEMP/candidates"
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node nix-cache/reverify.mjs select
+      - name: 上传附带的加密诊断
         id: diagnostic
+        if: always()
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: nixcache-repair-diagnostic-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/repair-diagnostics/*.enc
+          name: nixcache-retries-diagnostic-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/retries.enc
           retention-days: 7
           if-no-files-found: ignore
-      - name: 提示诊断交付失败
-        if: always() && steps.diagnostic.outcome == 'failure'
+      - if: always() && steps.diagnostic.outcome == 'failure'
         run: echo '::warning::附带诊断上传失败。'
 
-  dispatch:
-    needs: repair
+  # 每次只转交同次尝试已逐项核实的输出。部分失败时，前序作业仍会保留失败状态。
+  claim:
+    concurrency:
+      group: nixcache-operations
+      queue: max
+      cancel-in-progress: false
+    needs: select
     if: >-
-      needs.repair.outputs.attempt == github.run_attempt &&
-      needs.repair.outputs.plans != '' && needs.repair.outputs.plans != '[]'
+      !cancelled() && needs.select.outputs.attempt == github.run_attempt &&
+      needs.select.outputs.plans != '' && needs.select.outputs.plans != '[]'
+    name: 串行领取复验资格
+    outputs:
+      plans: ${{ steps.claim.outputs.plans }}
+      attempt: ${{ github.run_attempt }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.0
+      - id: claim
+        env:
+          ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          PLANS: ${{ needs.select.outputs.plans }}
+          CACHE_TOKEN: ${{ github.token }}
+        run: |
+          export -n CACHE_TOKEN ARTIFACT_KEY
+          printf '%s' "$PLANS" > "$RUNNER_TEMP/selected"
+          nixcache snapshot claim-retries --candidates "$RUNNER_TEMP/selected" --result-file "$GITHUB_OUTPUT" \
+            --repo "$CACHE_REPO" --public-key "$CACHE_PUBLIC_KEY" --run-repository "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --sealed-diagnostic-output "$RUNNER_TEMP/claim.enc" --diagnostic-repo "$CACHE_REPO" \
+            --diagnostic-key-file /dev/fd/9 9<<<"${ARTIFACT_KEY:?}" \
+            --github-token-file /dev/fd/8 --artifact-key-file /dev/fd/7 8<<<"${CACHE_TOKEN:?}" 7<<<"${ARTIFACT_KEY:?}"
+      - name: 上传附带的加密诊断
+        id: diagnostic
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-claim-diagnostic-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/claim.enc
+          retention-days: 7
+          if-no-files-found: ignore
+      - if: always() && steps.diagnostic.outcome == 'failure'
+        run: echo '::warning::附带诊断上传失败。'
+
+  preflight:
+    needs: claim
+    if: >-
+      !cancelled() && needs.claim.outputs.attempt == github.run_attempt &&
+      needs.claim.outputs.plans != '' && needs.claim.outputs.plans != '[]'
+    name: 派发前核实原作业和附件
+    outputs:
+      plans: ${{ steps.preflight.outputs.plans }}
+      attempt: ${{ github.run_attempt }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLANS: ${{ needs.claim.outputs.plans }}
+        run: node nix-cache/reverify.mjs preflight
+
+  dispatch:
+    needs: preflight
+    if: >-
+      !cancelled() && needs.preflight.outputs.attempt == github.run_attempt &&
+      needs.preflight.outputs.plans != '' && needs.preflight.outputs.plans != '[]'
     name: 在原运行中单独重跑只读验收
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          PLANS: ${{ needs.repair.outputs.plans }}
-        run: node nix-cache/reverify.mjs dispatch
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.0
+      - name: 按领取结果派发复验
+        env:
+          PLANS: ${{ needs.preflight.outputs.plans }}
+          CACHE_TOKEN: ${{ github.token }}
+        run: |
+          export -n CACHE_TOKEN
+          printf '%s' "$PLANS" > "$RUNNER_TEMP/selected"
+          nixcache rerun-jobs --plans-file "$RUNNER_TEMP/selected" --run-repository "$GITHUB_REPOSITORY" \
+            --github-token-stdin <<<"${CACHE_TOKEN:?}"

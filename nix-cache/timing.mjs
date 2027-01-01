@@ -1,4 +1,5 @@
 // 观察真实执行过的作业。复用成功任务时 GitHub 保留起止时间，归入最早一次尝试。
+import { jobKey, verificationJob } from './job-key.mjs';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -47,7 +48,7 @@ export function timing(jobs, now, stages={}) {
     const platforms = {};
     let first = Infinity, last = -Infinity, latest;
     for (const job of group) {
-      const system = platform.exec(job.name)?.[1];
+      const system = platform.exec(jobKey(job))?.[1];
       if (!system) continue;
       const a = ran(job) ? Date.parse(job.started_at) : NaN, b = Date.parse(job.completed_at);
       const elapsedMs = duration(a,b);
@@ -86,11 +87,11 @@ export function completedTiming(run, pages) {
     const start = Number(attempt) === 1 ? created : Math.min(...group.map(job=>Date.parse(job.created_at)));
     const end = Math.max(...group.map(job=>Date.parse(job.completed_at)));
     last = Math.max(last,end);
-    const builds = group.filter(job=>platform.test(job.name) && ran(job));
+    const builds = group.filter(job=>platform.test(jobKey(job)) && ran(job));
     const latest = Math.max(...builds.map(job=>Date.parse(job.completed_at)));
     const overlap = Math.min(...builds.map(job=>Date.parse(job.completed_at))) -
       Math.max(...builds.map(job=>Date.parse(job.started_at)));
-    const verify = group.find(job=>job.name==='按原始快照验收缓存');
+    const verify = group.find(verificationJob);
     const publish = group.find(job=>job.name==='核对平台回执并统一发布');
     const reporting = group.find(job=>job.name===report);
     Object.assign(stats,{

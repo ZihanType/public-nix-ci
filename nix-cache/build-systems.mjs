@@ -1,17 +1,12 @@
 // ADR-0007：公共 CI 只根据系统平台选择 Runner，构建目标由私有 flake 提供。
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { appendFileSync, linkSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, linkSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { inputIdentity } from './lock-file.mjs';
-import { reuseEvidence } from './reuse-evidence.mjs';
-import { buildPlan } from './build-plan.mjs';
-import { buildLog } from './build-log.mjs';
 
 const runners = new Map([
   ['aarch64-darwin', 'macos-26'],
@@ -71,26 +66,16 @@ function scope(dir, system, repo) {
   return { runId, runAttempt, repo, system, inputId };
 }
 
-function platform(system) {
-  const builds = evaluate(`path:.#ci.builds.${system}`,
-    'builtins.mapAttrs (_: builtins.mapAttrs (_: target: target.drvPath))');
-  const managers = Object.fromEntries(Object.entries(builds).map(([m,items]) => [m,Object.keys(items)]));
-  const derivations = [...new Set(Object.values(builds).flatMap(Object.values))];
-  return { derivations, targets: buildTargets(system, managers) };
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { GITHUB_OUTPUT, RUNNER_TEMP } = process.env;
   const { values } = parseArgs({args:process.argv.slice(3),options:{
-    repo:{type:'string'}, system:{type:'string'}, live:{type:'boolean'}, observe:{type:'string',default:'false'},
-    'build-session':{type:'string'}, 'proxy-port':{type:'string'}, 'log-dir':{type:'string'},
+    repo:{type:'string'}, system:{type:'string'}, observe:{type:'string',default:'false'},
   }});
-  const {repo, system, live, 'build-session':session, 'proxy-port':port} = values;
+  const {repo, system} = values;
   assert.ok(['true','false'].includes(values.observe), '无效观测选项');
   const observe = values.observe === 'true';
   if (process.argv[2] !== 'plan') {
     assert.ok(supportedSystem(system), '构建平台缺失或不支持');
-    assert.ok(session === undefined || session.length > 0, '缺少构建会话');
   }
   if (process.argv[2] === 'plan') {
     // 只取各平台的数量，避免强制求值其他平台的配置或将实例名带入矩阵。
@@ -134,59 +119,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         } catch { console.log('::warning::缺少目标登记耗时。'); }
       }
     }
-  } else if (process.argv[2] === 'build') {
-    // --keep-going 失败时 stdout 可能完全为空。保留同一批目标的派生供失败收尾使用。
-    let targets, derivations;
-    const options = [];
-    if (session) {
-      const digest = readFileSync(join(RUNNER_TEMP, 'build-targets.sha256'), 'utf8');
-      const manifest = readFileSync(join(RUNNER_TEMP, 'build-targets.json'));
-      const registered = JSON.parse(manifest);
-      const sameRound = Object.entries(scope(RUNNER_TEMP, system, repo)).every(([k,v]) => registered[k] === v);
-      assert.ok(sameRound && createHash('sha256').update(manifest).digest('hex') === digest,
-        '构建输入与已登记目标不符');
-      derivations = [...new Set(registered.targets.map(t => t.drvPath))];
-      // 直接构建已登记的派生与输出，防止重新求值改变输出选择。
-      targets = registered.targets.map(t => t.drvPath + '^' + Object.keys(t.outputs).join(','));
-      options.push('--option', 'post-build-hook', readFileSync(join(session, 'hook'), 'utf8').trim());
-    } else {
-      ({derivations, targets} = platform(system));
-    }
-    console.log(`构建 ${system} 的 ${targets.length} 个配置`);
-    // 工作流将描述符 3 接到网页日志。Nix 子进程只继承下面声明的三个标准流。
-    const plan = live
-      ? buildPlan(line => writeSync(3, line + '\n'))
-      : null;
-    const evidence = observe ? reuseEvidence(RUNNER_TEMP, derivations, {session,port}) : null;
-    const child = spawn('nix', ['build', ...options, ...(evidence ? ['--log-format', 'internal-json'] : []), '--keep-going', '--no-update-lock-file', '--json',
-      '--out-link', join(RUNNER_TEMP, 'result'), ...targets], { stdio: ['ignore', 'pipe', 'pipe'] });
-    // exit 是 Nix 退出边界。等待 close 收完复制事件后再保存，不让输出排空缩短收尾。
-    let finishedAtMs;
-    child.once('exit', () => { finishedAtMs = Date.now(); });
-    const output = [];
-    child.stdout.on('data', chunk => output.push(chunk));
-    // 包装脚本提供独立的私有目录。按行处理和保存原始字节共用同一次构建。
-    const dir = values['log-dir'];
-    const recording = dir && evidence ? buildLog(dir, child.stderr) : null;
-    const log = createInterface({ input: child.stderr, crlfDelay: Infinity });
-    log.on('line', line => {
-      if (!recording) process.stderr.write(line + '\n');
-      if (evidence) evidence.line(line, message=>plan?.line(message),recording?.observe);
-      else plan?.line(line);
-    });
-    const [status, signal] = await once(child, 'close');
-    evidence?.finish(finishedAtMs,status);
-    plan?.finish(status === 0);
-    const timed = await recording?.finish(finishedAtMs,status === 0);
-    if (live && timed === false) writeSync(3, '::warning::平台构建计时记录不完整。\n');
-    if (signal || status === null) throw new Error('构建进程已中断');
-    if (status !== 0) {
-      const failedBuild = derivations;
-      writeFileSync(join(RUNNER_TEMP, 'failed-build.json'), JSON.stringify({failedBuild}), {mode:0o600,flag:'wx'});
-      // 保留非零结果，交给 private-run.sh 加密失败诊断。
-      process.exitCode = status;
-    } else {
-      writeFileSync(join(RUNNER_TEMP, 'build.json'), Buffer.concat(output), {mode:0o600,flag:'wx'});
-    }
-  } else throw new Error('需要指定 plan、register 或 build');
+  } else if (process.argv[2] === 'identity') {
+    scope(RUNNER_TEMP, system, repo);
+  } else throw new Error('需要指定 plan、register 或 identity');
 }

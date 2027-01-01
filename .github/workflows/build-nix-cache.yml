@@ -65,7 +65,7 @@ jobs:
         with:
           node-version: '26'
 
-      - uses: ZihanType/nixcache-oci/actions/install@v19.0.1
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.0
       - name: 确认上次索引重建已通过探针验收
         env:
           CACHE_TOKEN: ${{ github.token }}
@@ -186,7 +186,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
-      - uses: ZihanType/nixcache-oci/actions/install@v19.0.1
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.0
       - name: 在 Darwin 缓存构建中验证发行件
         if: runner.os == 'macOS' && vars.NIXCACHE_GHCR_ROLLOUT == 'acceptance'
         run: |
@@ -207,19 +207,28 @@ jobs:
         run: |
           export -n CACHE_TOKEN
           nixcache check-scheduling --repo "$CACHE_REPO" --github-token-stdin <<<"${CACHE_TOKEN:?}"
-      - name: 取回本轮加密输入
-        uses: actions/download-artifact@v8
-        with:
-          name: nixcache-inputs-attempt-${{ needs.validate-runtime.outputs.input-attempt }}
-          path: ${{ runner.temp }}
-      - name: 验证本轮输入来源
+      - name: 取回并验证本轮加密输入
         env:
           ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          INPUT_ATTEMPT: ${{ needs.validate-runtime.outputs.input-attempt }}
+          CACHE_TOKEN: ${{ github.token }}
         run: |
-          export -n ARTIFACT_KEY
-          nixcache artifact open inputs "$RUNNER_TEMP/input.enc" "$RUNNER_TEMP/input-id" \
+          export -n ARTIFACT_KEY CACHE_TOKEN
+          nixcache download-inputs --input-attempt "$INPUT_ATTEMPT" --output-directory "$RUNNER_TEMP" \
             --repo "$CACHE_REPO" --run-repository "$GITHUB_REPOSITORY" \
-            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --artifact-key-file /dev/fd/7 7<<<"${ARTIFACT_KEY:?}"
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --sealed-diagnostic-output "$RUNNER_TEMP/input-diagnostic.enc" --diagnostic-repo "$CACHE_REPO" \
+            --diagnostic-key-file /dev/fd/9 --github-token-file /dev/fd/8 --artifact-key-file /dev/fd/7 \
+            9<<<"${ARTIFACT_KEY:?}" 8<<<"${CACHE_TOKEN:?}" 7<<<"${ARTIFACT_KEY:?}"
+      - name: 保存输入故障诊断
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-input-diagnostic-${{ matrix.target.system }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/input-diagnostic.enc
+          retention-days: 7
+          if-no-files-found: ignore
       - name: 检出本轮私有提交
         env:
           PRIVATE_REPO_ACCESS_TOKEN: ${{ secrets.PRIVATE_REPO_ACCESS_TOKEN }}
@@ -243,9 +252,10 @@ jobs:
 
       - name: 启动 Runner 内的 GHCR 读取代理与后台上传
         id: ghcr-proxy
-        uses: ZihanType/nixcache-oci/actions/proxy@v19.0.1
+        uses: ZihanType/nixcache-oci/actions/proxy@v20.0.0
         with:
           operation: preload
+          receipt-ttl-hours: '48'
           artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           system: ${{ env.BUILD_SYSTEM }}
           build-targets-sha256-file: ${{ runner.temp }}/build-targets.sha256
@@ -267,7 +277,7 @@ jobs:
 
       - name: 等待目标核对和生产索引验签
         id: ready
-        uses: ZihanType/nixcache-oci/actions/proxy@v19.0.1
+        uses: ZihanType/nixcache-oci/actions/proxy@v20.0.0
         with:
           operation: ready
           artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
@@ -284,23 +294,31 @@ jobs:
           ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           BUILD_SESSION: ${{ steps.ready.outputs.build-session }}
           PROXY_PORT: ${{ steps.ready.outputs.port }}
-        # 描述符 3 只接收构建脚本筛选后的计划，不公开原始 stdout、stderr 或探针计划。
         run: |
-          bash "$RUNNER_TEMP/public-ci/nix-cache/private-run.sh" build "$CACHE_REPO" "$BUILD_SYSTEM" node "$RUNNER_TEMP/public-ci/nix-cache/build-systems.mjs" build --live \
-            --repo "$CACHE_REPO" --system "$BUILD_SYSTEM" --observe "$OBSERVE" \
-            --build-session "${BUILD_SESSION:?}" --proxy-port "${PROXY_PORT:?}" 3>&1
+          export -n ARTIFACT_KEY
+          node "$RUNNER_TEMP/public-ci/nix-cache/build-systems.mjs" identity --repo "$CACHE_REPO" --system "$BUILD_SYSTEM"
+          nixcache build --repo "$CACHE_REPO" --system "$BUILD_SYSTEM" \
+            --build-session "$BUILD_SESSION" --proxy-port "$PROXY_PORT" \
+            --build-targets "$RUNNER_TEMP/build-targets.json" --build-targets-sha256-file "$RUNNER_TEMP/build-targets.sha256" \
+            --input-id-file "$RUNNER_TEMP/input-id" --output-directory "$RUNNER_TEMP" --result-file "$GITHUB_OUTPUT" \
+            --run-repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --artifact-key-file /dev/fd/7 7<<<"$ARTIFACT_KEY"
 
       - name: 仅在取得本轮失败目标和加密诊断后继续捕获
-        if: steps.build.outcome == 'failure'
-        run: |
-          test -s "$RUNNER_TEMP/build-diagnostic.enc"
-          test -s "$RUNNER_TEMP/failed-build.json"
-          mv "$RUNNER_TEMP/failed-build.json" "$RUNNER_TEMP/build.json"
+        id: required-diagnostic
+        if: steps.build.outcome == 'failure' && steps.build.outputs.failure-ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: diagnostic-${{ matrix.target.system }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/build-diagnostic.enc
+          retention-days: 7
+          if-no-files-found: error
 
       # 已启动的代理排空通知、补齐登记范围并自行创建探针，签名密钥只交付一次。
       - name: 上传运行时及构建依赖并生成回执
         id: capture
-        uses: ZihanType/nixcache-oci/actions/capture@v19.0.1
+        if: steps.build.outcome == 'success' || steps.required-diagnostic.outcome == 'success'
+        uses: ZihanType/nixcache-oci/actions/capture@v20.0.0
         with:
           repo: ${{ env.CACHE_REPO }}
           build-session: ${{ steps.ready.outputs.build-session }}
@@ -308,7 +326,7 @@ jobs:
           system: ${{ env.BUILD_SYSTEM }}
           artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           input-id-file: ${{ runner.temp }}/input-id
-          build-json: ${{ runner.temp }}/build.json
+          build-json: ${{ runner.temp }}/${{ steps.build.outcome == 'success' && 'build.json' || 'failed-build.json' }}
 
       - name: 已保存完整构建回执
         if: steps.build.outcome == 'success' && steps.capture.outputs.result == 'complete'
@@ -321,13 +339,16 @@ jobs:
         run: echo '本平台构建失败，没有已实现的产物。' >> "$GITHUB_STEP_SUMMARY"
       - name: 停止 Runner 内的 GHCR 读取代理
         if: always() && steps.ghcr-proxy.outcome == 'success'
-        uses: ZihanType/nixcache-oci/actions/proxy@v19.0.1
+        uses: ZihanType/nixcache-oci/actions/proxy@v20.0.0
         with:
           operation: stop
+          repo: ${{ env.CACHE_REPO }}
+          system: ${{ env.BUILD_SYSTEM }}
+          artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
       # ADR-0025：按本平台的原始构建结果交付。捕获或其他平台失败不影响排查。
       - name: 保存成功的平台构建日志
         id: build-log
-        if: always() && steps.build.outcome == 'success'
+        if: always() && steps.build.outputs.nix-succeeded == 'true'
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
@@ -360,11 +381,30 @@ jobs:
           path: ${{ runner.temp }}/metrics.enc
           retention-days: 7
           if-no-files-found: warn
+      # 完成收尾后才交付选择参数。部分回执还需要必需诊断已上传。
+      - name: 记录平台结果
+        id: outcome
+        if: >-
+          success() && steps.capture.outcome == 'success' &&
+          ((steps.build.outcome == 'success' && steps.capture.outputs.result == 'complete') ||
+           (steps.required-diagnostic.outcome == 'success' && contains(fromJSON('["partial","empty"]'), steps.capture.outputs.result)))
+        env:
+          RESULT: ${{ steps.capture.outputs.result }}
+        run: printf '%s\n' "$RESULT" > "$RUNNER_TEMP/outcome"
+      - name: 交付本次平台结果
+        if: steps.outcome.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-outcome-${{ matrix.target.system }}-${{ steps.capture.outputs.result }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/outcome
+          retention-days: 2
+          if-no-files-found: error
       - name: 保留原构建失败
         if: "!cancelled() && steps.build.outcome == 'failure'"
         run: exit 1
       - name: 保存加密构建诊断
-        if: failure()
+        if: always() && steps.required-diagnostic.outcome == 'skipped'
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: diagnostic-${{ matrix.target.system }}-attempt-${{ github.run_attempt }}
@@ -372,25 +412,23 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  publish-index:
+  select-publication:
     timeout-minutes: 90
-    name: 核对平台回执并统一发布
+    name: 选择平台和验收参数
     needs: [validate-runtime, build-cache]
     if: "always() && needs.validate-runtime.result == 'success' && needs.build-cache.result != 'skipped'"
     outputs:
-      round: ${{ steps.finish.outputs.round }}
-      verification: ${{ steps.finish.outputs.level }}
-      systems: ${{ steps.finish.outcome == 'success' && steps.finish.outputs.systems || '' }}
-      attempts: ${{ steps.finish.outputs.attempts }}
-      complete: ${{ steps.finish.outputs.complete }}
-      frozen-at: ${{ steps.finish.outputs.frozen-at }}
-      freeze-time: ${{ steps.phase.outputs.timing }}
+      round: ${{ steps.receipts.outputs.round }}
+      systems: ${{ steps.receipts.outputs.systems }}
+      attempts: ${{ steps.receipts.outputs.attempts }}
+      capacity-only: ${{ steps.receipts.outputs.capacity-only }}
+      level: ${{ steps.policy.outputs.level }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
       checks: read
-      packages: write
+      packages: read
     env:
       SYSTEMS: ${{ join(fromJSON(needs.validate-runtime.outputs.targets).*.system, ',') }}
     steps:
@@ -414,27 +452,89 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          node -p 'JSON.stringify({attempt:Number(process.env.GITHUB_RUN_ATTEMPT),startedAtMs:Date.now()})' > "$RUNNER_TEMP/publication-start.json" ||
-            echo '::warning::统一发布缺少开始时刻。'
           node nix-cache/publication.mjs
       - name: 安装用于查询生产账本的同版工具
         if: "!cancelled() && steps.receipts.outcome == 'success' && steps.receipts.outputs.systems != '' && steps.receipts.outputs.round == github.run_attempt"
-        uses: ZihanType/nixcache-oci/actions/install@v19.0.1
-      - name: 核对完整验收记录
+        uses: ZihanType/nixcache-oci/actions/install@v20.0.0
+      - name: 读取生产账本的重建时间
+        id: rebuilt
+        continue-on-error: true
         if: "!cancelled() && steps.receipts.outcome == 'success' && steps.receipts.outputs.systems != '' && steps.receipts.outputs.round == github.run_attempt"
+        env:
+          ARTIFACT_KEY: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
+          CACHE_TOKEN: ${{ github.token }}
+        run: |
+          export -n CACHE_TOKEN ARTIFACT_KEY
+          nixcache check-scheduling --rebuilt-at --sealed-diagnostic-output "$RUNNER_TEMP/rebuilt.enc" --diagnostic-repo "$CACHE_REPO" \
+            --diagnostic-key-file /dev/fd/9 9<<<"${ARTIFACT_KEY:?}" \
+            --run-repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --repo "$CACHE_REPO" --github-token-stdin <<<"${CACHE_TOKEN:?}" > "$RUNNER_TEMP/rebuilt.json"
+      - name: 核对完整验收记录
+        if: "!cancelled() && (steps.rebuilt.outcome == 'success' || steps.rebuilt.outcome == 'failure')"
         id: policy
         env:
           CACHE_TOKEN: ${{ github.token }}
+          REBUILT_STATUS: ${{ steps.rebuilt.outcome }}
           REQUESTED_VERIFICATION: ${{ vars.NIXCACHE_GHCR_ROLLOUT == 'acceptance' && 'full' || inputs.verification || 'auto' }}
         run: |
           export -n CACHE_TOKEN
-          node nix-cache/verification.mjs "$CACHE_REPO" "$REQUESTED_VERIFICATION" <<<"${CACHE_TOKEN:?}"
+          if [[ "$REBUILT_STATUS" == failure ]]; then
+            echo '::warning::无法查询重建时刻，本次要求完整验收。'
+            REQUESTED_VERIFICATION=full
+          fi
+          node nix-cache/verification.mjs "$CACHE_REPO" "$REQUESTED_VERIFICATION" "$RUNNER_TEMP/rebuilt.json" <<<"${CACHE_TOKEN:?}"
+      - name: 上传附带的加密诊断
+        id: diagnostic
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-rebuilt-diagnostic-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rebuilt.enc
+          retention-days: 7
+          if-no-files-found: ignore
+      - if: always() && steps.diagnostic.outcome == 'failure'
+        run: echo '::warning::附带诊断上传失败。'
+
+  publish-index:
+    timeout-minutes: 90
+    name: 核对平台回执并统一发布
+    needs: [validate-runtime, build-cache, select-publication]
+    if: "always() && needs.validate-runtime.result == 'success' && needs.select-publication.result == 'success'"
+    outputs:
+      round: ${{ steps.finish.outputs.round }}
+      verification: ${{ steps.finish.outputs.level }}
+      systems: ${{ steps.finish.outcome == 'success' && steps.finish.outputs.systems || '' }}
+      attempts: ${{ steps.finish.outputs.attempts }}
+      complete: ${{ steps.finish.outputs.complete }}
+      frozen-at: ${{ steps.finish.outputs.frozen-at }}
+      freeze-time: ${{ steps.phase.outputs.timing }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    env:
+      SYSTEMS: ${{ join(fromJSON(needs.validate-runtime.outputs.targets).*.system, ',') }}
+    steps:
+      - name: 核对上线阶段，拒绝未开放的手动请求和跨仓调度
+        if: >-
+          github.repository != 'ZihanType/public-nix-ci' || github.ref != 'refs/heads/main' ||
+          !((vars.NIXCACHE_GHCR_ROLLOUT || 'enabled') == 'enabled' ||
+            (vars.NIXCACHE_GHCR_ROLLOUT == 'acceptance' && !inputs.prewarm &&
+              (github.event_name == 'repository_dispatch' || github.event_name == 'workflow_dispatch')))
+        run: |
+          echo "::error::当前阶段不接受此构建请求"
+          exit 1
+      - name: 记录统一发布开始时刻
+        run: |
+          node -p 'JSON.stringify({attempt:Number(process.env.GITHUB_RUN_ATTEMPT),startedAtMs:Date.now()})' > "$RUNNER_TEMP/publication-start.json" ||
+            echo '::warning::统一发布缺少开始时刻。'
       - name: 提交全局生产索引与账本或只读恢复原记录
         id: finish
         if: >-
-          !cancelled() && steps.receipts.outcome == 'success' && steps.receipts.outputs.systems != '' &&
-          (steps.policy.outcome == 'success' || steps.receipts.outputs.round != github.run_attempt)
-        uses: ZihanType/nixcache-oci/actions/finish@v19.0.1
+          success() && !cancelled() && needs.select-publication.result == 'success' && needs.select-publication.outputs.systems != '' &&
+          (needs.select-publication.outputs.level != '' || needs.select-publication.outputs.round != github.run_attempt)
+        uses: ZihanType/nixcache-oci/actions/finish@v20.0.0
         with:
           observe: ${{ env.OBSERVE }}
           repo: ${{ env.CACHE_REPO }}
@@ -442,12 +542,13 @@ jobs:
           public-key: ${{ env.CACHE_PUBLIC_KEY }}
           artifact-key: ${{ secrets.NIXCACHE_ARTIFACT_KEY }}
           publish-job: 核对平台回执并统一发布
-          round: ${{ steps.receipts.outputs.round }}
+          round: ${{ needs.select-publication.outputs.round }}
           input-attempt: ${{ needs.validate-runtime.outputs.input-attempt }}
           systems: ${{ env.SYSTEMS }}
-          receipt-attempts: ${{ steps.receipts.outputs.attempts }}
+          receipt-attempts: ${{ needs.select-publication.outputs.attempts }}
           # 有记录或计划时只读原级别。若已证明原任务未进入提交且没有计划，保守地执行完整验收。
-          reason: ${{ steps.policy.outputs.reason || 'history' }}
+          level: ${{ needs.select-publication.outputs.level || 'full' }}
+          snapshot-ttl-hours: '24'
       - name: 记录统一发布用时
         id: phase
         if: always() && steps.finish.outcome == 'success' && steps.finish.outputs.operation == 'commit'
@@ -461,8 +562,8 @@ jobs:
         id: summary
         if: "!cancelled()"
         env:
-          CAPACITY_ONLY: ${{ steps.receipts.outputs.capacity-only }}
-          EXPECTED: ${{ steps.receipts.outputs.systems }}
+          CAPACITY_ONLY: ${{ needs.select-publication.outputs.capacity-only }}
+          EXPECTED: ${{ needs.select-publication.outputs.systems }}
           RESULT: ${{ steps.finish.outcome }}
           FAILED: ${{ steps.finish.outputs.failed }}
           COMPLETE: ${{ steps.finish.outputs.complete }}
@@ -490,7 +591,7 @@ jobs:
         run: exit 1
 
   verify-publication:
-    name: 按原始快照验收缓存
+    name: verify-publication · 按原始快照验收缓存
     needs: [validate-runtime, publish-index]
     if: "!cancelled() && needs.publish-index.outputs.systems != ''"
     runs-on: ubuntu-latest
@@ -501,10 +602,10 @@ jobs:
       packages: read
     steps:
       - uses: cachix/install-nix-action@v32
-      - uses: ZihanType/nixcache-oci/actions/install@v19.0.1
+      - uses: ZihanType/nixcache-oci/actions/install@v20.0.0
       - name: 核对原快照、探针与归档 · ${{ needs.publish-index.outputs.verification }}
         id: verify
-        uses: ZihanType/nixcache-oci/actions/verify@v19.0.1
+        uses: ZihanType/nixcache-oci/actions/verify@v20.0.0
         with:
           observe: ${{ env.OBSERVE }}
           repo: ${{ env.CACHE_REPO }}
@@ -534,8 +635,19 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
       - name: 全平台完整验收通过 · GHCR
+        id: verified-full
         if: needs.publish-index.result == 'success' && needs.publish-index.outputs.complete == 'true' && needs.publish-index.outputs.verification == 'full'
-        run: echo '所有平台的系统根产物已通过完整验收。' >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo '所有平台的系统根产物已通过完整验收。' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' full > "$RUNNER_TEMP/verified"
+      - name: 记录已完成的完整验收
+        if: steps.verified-full.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nixcache-verified-full-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verified
+          retention-days: 30
+          if-no-files-found: error
       - name: 记录部分发布的验收范围
         if: needs.publish-index.outputs.complete != 'true'
         run: echo '部分发布验收通过，仅覆盖本次已发布的产物，不计入首次或每日完整验收。' >> "$GITHUB_STEP_SUMMARY"
@@ -568,7 +680,7 @@ jobs:
         with:
           persist-credentials: false
       - name: 在 Summary 汇总各次尝试的实际上传量
-        uses: ZihanType/nixcache-oci/actions/report@v19.0.1
+        uses: ZihanType/nixcache-oci/actions/report@v20.0.0
         continue-on-error: true
         with:
           kind: metrics

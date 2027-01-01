@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inputChanges } from '../input-changes.mjs';
-import { buildPlan } from '../build-plan.mjs';
 
 const gh = (rev, lastModified) => ({ locked: { type: 'github', rev, lastModified, narHash: 'protected' } });
 const lock = (name, rev, time) => ({
@@ -34,56 +33,3 @@ test('新增、移除、非 GitHub 来源和不合法的名称都不会输出原
 });
 
 const path = name => '  /nix/store/' + 'a'.repeat(32) + '-' + name;
-function report() {
-  const lines = [];
-  const plan = buildPlan(line => lines.push(line));
-  return { lines, plan };
-}
-
-test('计划列完立即发布，下载数量独立于构建，不混入任意日志或生成路径', () => {
-  const {plan, lines} = report();
-  plan.line('trace: hidden');
-  plan.line(path('outside.drv'));
-  plan.line('these 4 derivations will be built:');
-  plan.line(path('foo-1.2.3.drv'));
-  plan.line(path('nixos-system-private-host-27.05.drv'));
-  plan.line(path('config-person.drv'));
-  plan.line(path('tool-' + 'b'.repeat(40) + '.drv'));
-  assert.match(lines.join('\n'), /需构建 4 项/);
-  plan.line('these 1370 paths will be fetched (5.4 GiB download, 25.0 GiB unpacked):');
-  plan.line(path('sensitive-download'));
-  plan.line('building ' + path('outside.drv'));
-  plan.finish(true);
-  const text = lines.join('\n');
-  assert.match(text, /构建 4 .*下载 1370 .*5\.4 GiB.*25\.0 GiB/);
-  assert.doesNotMatch(text, /hidden|outside|foo|private-host|office|person|bbbb|nix\/store|\.drv|sensitive/);
-});
-
-test('包名、合并类别、版本及账户名均不进入实时输出', () => {
-  const {plan,lines} = report();
-  const names = ['cargo-vendor-dir','foo-1.2','foo-1.2','setup-homebrew','hm-sensitive-123.json',
-    'rust-analyzer-nightly-'+'2b3a'.repeat(10),'tool-office-2','rust-lang-rust-analyzer.vsix'];
-  plan.line('these '+names.length+' derivations will be built:');
-  for (const name of names) plan.line(path(name + '.drv'));
-  plan.finish(true);
-  assert.deepEqual(lines,['[计划] 需构建 8 项','[计划] 构建 8 项，下载 0 条路径']);
-});
-
-test('单项、仅下载和无需构建，失败时不把未知计划写成零', () => {
-  const {plan,lines} = report();
-  plan.line('this path will be fetched (11.2 KiB download, 2.3 MiB unpacked):');
-  plan.finish(true);
-  assert.match(lines.join('\n'), /构建 0 .*下载 1 /);
-  const single = report();
-  single.plan.line('this derivation will be built:');
-  single.plan.line(path('my-tool-2.drv'));
-  single.plan.finish(true);
-  assert.doesNotMatch(single.lines.join('\n'), /my-tool-2/);
-  assert.match(single.lines.join('\n'), /构建 1 .*下载 0 /);
-  const empty = report();
-  empty.plan.finish(true);
-  assert.match(empty.lines.join('\n'), /没有.*构建或下载/);
-  const failed = report();
-  failed.plan.finish(false);
-  assert.doesNotMatch(failed.lines.join('\n'), /构建 0|下载 0|没有.*构建/);
-});

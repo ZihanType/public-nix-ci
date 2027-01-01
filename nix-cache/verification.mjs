@@ -1,5 +1,6 @@
 // ADR-0018、ADR-0024。只在首次冻结前选择验收级别，只读重试沿用加密快照。
-import { execFile, execFileSync } from 'node:child_process';
+import { verificationJob } from './job-key.mjs';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -21,8 +22,7 @@ export function selectVerification({ now, created, event, requested, history }) 
     if (!(Date.parse(run.created_at) >= created)) continue;
     for (const job of run.jobs) {
       // 旧服务和当前 GHCR 缓存共用包名及创建时间，只接受切换后的全平台标记。
-      const full = job.name === '按原始快照验收缓存' && job.steps?.some(step =>
-        step.name === '全平台完整验收通过 · GHCR' && step.conclusion === 'success');
+      const full = verificationJob(job) && job.verifiedFull === true;
       if (!full || job.conclusion !== 'success') continue;
       const start = Date.parse(job.started_at), end = Date.parse(job.completed_at);
       if (!(start >= created && end >= start && end <= now)) continue;
@@ -42,14 +42,6 @@ async function api(path,token) {
   const { stdout } = await run('gh', ['api',path], {
     timeout:15000,maxBuffer:8*1024*1024,
     env:{...process.env,GH_HOST:'github.com',GH_TOKEN:token,GITHUB_TOKEN:undefined},
-  });
-  return JSON.parse(stdout);
-}
-
-// 仅为选择级别读取生产账本，沿用历史查询的单请求等待上限，失败时完整验收。
-async function rebuiltAt(repo,token) {
-  const stdout = execFileSync('nixcache',['check-scheduling','--rebuilt-at','--repo',repo,'--github-token-stdin'],{
-    timeout:15000,input:token,env:{...process.env,GH_TOKEN:undefined,GITHUB_TOKEN:undefined},stdio:'pipe',
   });
   return JSON.parse(stdout);
 }
@@ -78,7 +70,15 @@ export async function evidence(env, now, read, rebuilt) {
       jobs.push(...batch.jobs);
       if (batch.jobs.length < 100) break;
     }
-    return {...run,jobs};
+    const verified = new Set();
+    for (let page=1; ; page++) {
+      const batch = await read(base+'runs/'+run.id+'/artifacts?per_page=100&page='+page);
+      for (const artifact of batch.artifacts) {
+        if (artifact.expired === false && artifact.size_in_bytes > 0) verified.add(artifact.name);
+      }
+      if (batch.artifacts.length < 100) break;
+    }
+    return {...run,jobs:jobs.map(job=>({...job,verifiedFull:verified.has('nixcache-verified-full-attempt-'+job.run_attempt)}))};
   }
   const history = [];
   // 先查最近一轮，命中即返回。其余分批读取，限制并发，覆盖跨日重试。
@@ -101,18 +101,30 @@ export async function evidence(env, now, read, rebuilt) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [repo, requested] = process.argv.slice(2);
+  const [repo, requested, rebuiltFile] = process.argv.slice(2);
   const env = {repo, GITHUB_RUN_ID:process.env.GITHUB_RUN_ID, GITHUB_REPOSITORY:process.env.GITHUB_REPOSITORY,
     GITHUB_EVENT_NAME:process.env.GITHUB_EVENT_NAME, GITHUB_OUTPUT:process.env.GITHUB_OUTPUT};
   const token = readFileSync(0,'utf8').trim();
   if (!repo || !token) throw Error('缺少缓存仓库或作业令牌');
   const now = Date.now(), event = env.GITHUB_EVENT_NAME;
   if (!['auto','full'].includes(requested)) throw Error('无效验收选项');
+  let failure = process.env.REBUILT_STATUS === 'failure' ? '重建时间查询失败' : null;
   let result = {history:null};
   if (requested !== 'full') {
-    try { result = await evidence(env, now, path => api(path,token), target => rebuiltAt(target,token)); }
-    catch { console.log('::warning::无法核对完整验收历史，本次要求完整验收。'); }
+    try { result = await evidence(env, now, path => api(path,token), async () => JSON.parse(readFileSync(rebuiltFile,"utf8"))); }
+    catch (error) {
+      failure = error instanceof SyntaxError ? '历史响应格式无效' :
+        error.killed ? '历史查询超时' :
+        Number.isInteger(error.code) ? '历史查询退出码 '+error.code : '未能核实包或验收历史';
+      console.log('::warning::'+failure+'，本次要求完整验收。');
+    }
   }
-  const reason = selectVerification({now,event,requested,...result});
-  appendFileSync(env.GITHUB_OUTPUT, 'reason=' + reason + '\n');
+  const reason = failure ? 'history' : selectVerification({now,event,requested,...result});
+  const level = ['regular','covered'].includes(reason) ? 'incremental' : 'full';
+  const reasons = {manual:'显式要求完整验收',history:failure || '历史记录不可用',rollout:'首次启用或重建后尚未完整验收',
+    regular:'日常构建',covered:'今日已有完整验收',daily:'每日首次定时验收',catchup:'补做完整验收'};
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY,'本次验收级别为 '+level+'，依据为'+reasons[reason]+'。\n');
+  }
+  appendFileSync(env.GITHUB_OUTPUT, 'level=' + level + '\n');
 }

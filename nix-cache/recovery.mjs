@@ -1,11 +1,12 @@
 // ADR-0015。原运行结束后再重跑，避免等待期间占用缓存维护锁。
+import { jobKey } from './job-key.mjs';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 export function capacityFailure(job, annotations) {
-  if (!/^Build [a-z0-9_-]+$/.test(job.name) || !['failure','cancelled'].includes(job.conclusion) ||
+  if (!/^Build [a-z0-9_-]+$/.test(jobKey(job)) || !['failure','cancelled'].includes(job.conclusion) ||
       job.runner_id !== 0 || job.runner_name || !Array.isArray(job.steps) || job.steps.length ||
       !Number.isSafeInteger(job.id)) return false;
   const messages = annotations(job.id).map(a=>a.message);
